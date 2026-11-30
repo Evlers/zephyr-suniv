@@ -1,0 +1,9 @@
+# Build output and local tooling artifacts only; no Zephyr tree or west data
+# lives in this repository.
+/build/
+*.log
+*.orig
+*.rej
+.DS_Store
+*.swp
+*~

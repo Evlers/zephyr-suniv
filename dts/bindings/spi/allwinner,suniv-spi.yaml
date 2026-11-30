@@ -1,0 +1,35 @@
+# Copyright (c) 2026 Evlers
+# SPDX-License-Identifier: Apache-2.0
+
+description: Allwinner suniv SPI controller
+
+compatible: "allwinner,suniv-spi"
+
+include: [spi-controller.yaml, pinctrl-device.yaml]
+
+properties:
+  reg:
+    required: true
+
+  clocks:
+    required: true
+    type: phandle-array
+    description: Bus clock gate for the SPI controller.
+
+  resets:
+    required: true
+    type: phandle-array
+    description: Reset line for the SPI controller.
+
+  dmas:
+    type: phandle-array
+    description: Optional RX and TX DMA channels for long transfers.
+
+  dma-names:
+    type: string-array
+    description: '"rx" and/or "tx", matching the dmas entries.'
+
+  dma-slot:
+    type: int
+    description: |
+      DMA request line (DRQ) of the SPI RX/TX FIFO. SPI0 = 4, SPI1 = 5.

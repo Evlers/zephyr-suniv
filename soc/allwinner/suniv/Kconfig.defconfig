@@ -1,0 +1,25 @@
+if SOC_SERIES_SUNIV
+
+config NUM_IRQS
+	default 64
+
+config SYS_CLOCK_HW_CYCLES_PER_SEC
+	default 12000000
+
+config UART_NS16550_ACCESS_WORD_ONLY
+	default y
+
+config SYS_CLOCK_EXISTS
+	default y
+
+config XIP
+	default n
+
+# Flat ARMv5 MMU: identity map SRAM and DRAM, enable caches through the MMU.
+config ARMV5_FLAT_MMU
+	default y
+
+config ARMV5_IRQ_NESTING
+	default n
+
+endif # SOC_SERIES_SUNIV

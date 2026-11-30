@@ -1,0 +1,2013 @@
+From 77c852ed6da40d472df53e9652c6c3cb545b3254 Mon Sep 17 00:00:00 2001
+From: Takayuki Goto <tkg.develop@gmail.com>
+Date: Sun, 8 Nov 2026 22:06:20 +0900
+Subject: [PATCH 2/4] arch: arm: arm9: add ARMv5 core support
+
+Fill in arch/arm/core/arm9, for which the tree only carried a Kconfig:
+reset and exception vectors, IRQ dispatch through SoC hooks, context
+switch, thread setup, fault decoding, per-mode stacks, idle and reboot.
+
+ARMv5 has no architectural interrupt controller, so the port selects
+ARM_CUSTOM_INTERRUPT_CONTROLLER and every SoC provides the z_soc_irq_*()
+hooks. It has no LDREX/STREX either, so atomics use the C implementation.
+Threads and exception handlers run in system mode; the exception modes
+only keep a three word scratch area. Interrupts do not nest unless
+ARMV5_IRQ_NESTING is set, because level sensitive controllers such as the
+PL190 and the PXA2xx ICU keep the source asserted until the peripheral is
+serviced.
+
+There is no VBAR, so the vector block is copied to the low vector base at
+boot unless the image is linked there.
+
+Tested on QEMU versatilepb (ARM926EJ-S) with samples/synchronization,
+using out-of-tree SoC and board definitions.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Takayuki Goto <tkg.develop@gmail.com>
+(cherry picked from commit 44ca0e86d020c08863bab7c04d0e6d34e656dc50)
+---
+ arch/arm/core/Kconfig                      |   6 +
+ arch/arm/core/arm9/CMakeLists.txt          |  26 +++
+ arch/arm/core/arm9/Kconfig                 |  25 +++
+ arch/arm/core/arm9/cpu_idle.c              |  45 +++++
+ arch/arm/core/arm9/exc.S                   | 189 +++++++++++++++++++++
+ arch/arm/core/arm9/fault.c                 | 121 +++++++++++++
+ arch/arm/core/arm9/include/cmsis_core.h    |  18 ++
+ arch/arm/core/arm9/irq_init.c              |  23 +++
+ arch/arm/core/arm9/irq_manage.c            |  65 +++++++
+ arch/arm/core/arm9/isr_wrapper.S           | 154 +++++++++++++++++
+ arch/arm/core/arm9/macro_priv.inc          |  88 ++++++++++
+ arch/arm/core/arm9/prep_c.c                |  44 +++++
+ arch/arm/core/arm9/reboot.c                |  36 ++++
+ arch/arm/core/arm9/reset.S                 | 103 +++++++++++
+ arch/arm/core/arm9/stacks.c                |  51 ++++++
+ arch/arm/core/arm9/switch.S                |  62 +++++++
+ arch/arm/core/arm9/thread.c                |  70 ++++++++
+ arch/arm/core/arm9/vector_relocate.c       |  59 +++++++
+ arch/arm/core/arm9/vector_table.S          |  51 ++++++
+ arch/arm/core/arm9/vector_table.h          |  49 ++++++
+ arch/arm/core/nmi_on_reset.S               |   6 +
+ arch/arm/core/offsets/offsets_aarch32.c    |   3 +-
+ arch/arm/include/arm9/stack.h              |  38 +++++
+ arch/arm/include/kernel_arch_data.h        |   3 +
+ arch/arm/include/offsets_short_arch.h      |   3 +-
+ include/zephyr/arch/arm/arch.h             |   4 +
+ include/zephyr/arch/arm/arm9/cpu.h         |  84 +++++++++
+ include/zephyr/arch/arm/arm9/lib_helpers.h | 179 +++++++++++++++++++
+ include/zephyr/arch/arm/asm_inline_gcc.h   |  18 +-
+ include/zephyr/arch/arm/error.h            |  18 ++
+ include/zephyr/arch/arm/exception.h        |   3 +-
+ include/zephyr/arch/arm/structs.h          |   3 +-
+ include/zephyr/arch/arm/thread.h           |   3 +-
+ 33 files changed, 1643 insertions(+), 7 deletions(-)
+ create mode 100644 arch/arm/core/arm9/CMakeLists.txt
+ create mode 100644 arch/arm/core/arm9/cpu_idle.c
+ create mode 100644 arch/arm/core/arm9/exc.S
+ create mode 100644 arch/arm/core/arm9/fault.c
+ create mode 100644 arch/arm/core/arm9/include/cmsis_core.h
+ create mode 100644 arch/arm/core/arm9/irq_init.c
+ create mode 100644 arch/arm/core/arm9/irq_manage.c
+ create mode 100644 arch/arm/core/arm9/isr_wrapper.S
+ create mode 100644 arch/arm/core/arm9/macro_priv.inc
+ create mode 100644 arch/arm/core/arm9/prep_c.c
+ create mode 100644 arch/arm/core/arm9/reboot.c
+ create mode 100644 arch/arm/core/arm9/reset.S
+ create mode 100644 arch/arm/core/arm9/stacks.c
+ create mode 100644 arch/arm/core/arm9/switch.S
+ create mode 100644 arch/arm/core/arm9/thread.c
+ create mode 100644 arch/arm/core/arm9/vector_relocate.c
+ create mode 100644 arch/arm/core/arm9/vector_table.S
+ create mode 100644 arch/arm/core/arm9/vector_table.h
+ create mode 100644 arch/arm/include/arm9/stack.h
+ create mode 100644 include/zephyr/arch/arm/arm9/cpu.h
+ create mode 100644 include/zephyr/arch/arm/arm9/lib_helpers.h
+
+diff --git a/arch/arm/core/Kconfig b/arch/arm/core/Kconfig
+index 552243a8c8c..7fab853598b 100644
+--- a/arch/arm/core/Kconfig
++++ b/arch/arm/core/Kconfig
+@@ -6,6 +6,12 @@
+ config CPU_AARCH32_ARM9
+ 	bool
+ 	select CPU_ARM9
++	# ARMv5 has no architectural interrupt controller: interrupt control
++	# always lives in the SoC.
++	select ARM_CUSTOM_INTERRUPT_CONTROLLER
++	# LDREX/STREX only arrived with ARMv6, so atomics have to be done by
++	# locking interrupts.
++	select ATOMIC_OPERATIONS_C
+ 	select HAS_FLASH_LOAD_OFFSET
+ 	select USE_SWITCH
+ 	select USE_SWITCH_SUPPORTED
+diff --git a/arch/arm/core/arm9/CMakeLists.txt b/arch/arm/core/arm9/CMakeLists.txt
+new file mode 100644
+index 00000000000..4ac55b08142
+--- /dev/null
++++ b/arch/arm/core/arm9/CMakeLists.txt
+@@ -0,0 +1,26 @@
++# Copyright (c) 2026 Takayuki Goto
++# SPDX-License-Identifier: Apache-2.0
++
++zephyr_library()
++
++# ARMv5 predates CMSIS-Core; provide a <cmsis_core.h> shim for the common
++# Zephyr ARM code that expects the __DSB()/__WFI()/... intrinsics.
++zephyr_include_directories(include)
++
++zephyr_library_sources(
++  cpu_idle.c
++  exc.S
++  fault.c
++  irq_init.c
++  irq_manage.c
++  prep_c.c
++  reboot.c
++  reset.S
++  stacks.c
++  switch.S
++  thread.c
++  vector_relocate.c
++  vector_table.S
++  )
++
++zephyr_library_sources_ifdef(CONFIG_GEN_SW_ISR_TABLE isr_wrapper.S)
+diff --git a/arch/arm/core/arm9/Kconfig b/arch/arm/core/arm9/Kconfig
+index 07a8593a347..e678f6479cf 100644
+--- a/arch/arm/core/arm9/Kconfig
++++ b/arch/arm/core/arm9/Kconfig
+@@ -76,4 +76,29 @@ config ICACHE_LINE_SIZE
+ 	depends on CPU_HAS_ICACHE
+ 	default 32
+ 
++config CPU_HAS_DCACHE
++	default y
++
++config CPU_HAS_ICACHE
++	default y
++
++config ARMV5_IRQ_NESTING
++	bool "Allow interrupts to nest"
++	help
++	  Unmask IRQs while an ISR runs, so that a second interrupt can
++	  preempt it.
++
++	  This is only safe when the SoC's interrupt controller masks the
++	  active source between z_soc_irq_get_active() and z_soc_irq_eoi(),
++	  the way a GIC does. Level sensitive controllers such as the ARM
++	  PL190 or the PXA2xx ICU keep the line asserted until the peripheral
++	  itself is serviced, so unmasking early would re-enter the handler
++	  immediately and recurse until the interrupt stack overflows.
++
++config MP_MAX_NUM_CPUS
++	default 1
++
++config STACK_ALIGN_DOUBLE_WORD
++	default y
++
+ endif # ARMV5
+diff --git a/arch/arm/core/arm9/cpu_idle.c b/arch/arm/core/arm9/cpu_idle.c
+new file mode 100644
+index 00000000000..d468e1e4e4a
+--- /dev/null
++++ b/arch/arm/core/arm9/cpu_idle.c
+@@ -0,0 +1,45 @@
++/*
++ * Copyright (c) 2026 Takayuki Goto
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++/**
++ * @file
++ * @brief ARMv5 idle handling
++ */
++
++#include <zephyr/kernel.h>
++#include <zephyr/tracing/tracing.h>
++#include <zephyr/arch/arm/arm9/lib_helpers.h>
++
++#ifndef CONFIG_ARCH_HAS_CUSTOM_CPU_IDLE
++void arch_cpu_idle(void)
++{
++#if defined(CONFIG_TRACING)
++	sys_trace_idle();
++#endif
++	__DSB();
++	__WFI();
++
++	__enable_irq();
++	__ISB();
++}
++#endif
++
++#ifndef CONFIG_ARCH_HAS_CUSTOM_CPU_ATOMIC_IDLE
++void arch_cpu_atomic_idle(unsigned int key)
++{
++#if defined(CONFIG_TRACING)
++	sys_trace_idle();
++#endif
++	__disable_irq();
++
++	__DSB();
++	__WFI();
++
++	if (!key) {
++		__enable_irq();
++	}
++}
++#endif
+diff --git a/arch/arm/core/arm9/exc.S b/arch/arm/core/arm9/exc.S
+new file mode 100644
+index 00000000000..e6ea953a315
+--- /dev/null
++++ b/arch/arm/core/arm9/exc.S
+@@ -0,0 +1,189 @@
++/*
++ * Copyright (c) 2026 Takayuki Goto
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++/**
++ * @file
++ * @brief ARMv5 exception handlers
++ *
++ * Undefined instruction, supervisor call, prefetch abort, data abort, FIQ and
++ * the reserved vector. All of them park the interrupted state in the per-mode
++ * scratch area, switch to system mode and build a struct arch_esf on the
++ * interrupted stack (see macro_priv.inc).
++ */
++
++#include <zephyr/toolchain.h>
++#include <zephyr/linker/sections.h>
++#include <offsets_short.h>
++#include <zephyr/arch/cpu.h>
++#include <zephyr/syscall.h>
++#include "macro_priv.inc"
++
++_ASM_FILE_PROLOGUE
++
++GTEXT(z_arm_fault_undef_instruction)
++GTEXT(z_arm_fault_prefetch)
++GTEXT(z_arm_fault_data)
++GTEXT(z_arm_fatal_error)
++GTEXT(z_do_kernel_oops)
++
++GTEXT(z_arm_undef_instruction)
++GTEXT(z_arm_prefetch_abort)
++GTEXT(z_arm_data_abort)
++GTEXT(z_arm_svc)
++GTEXT(z_arm_fiq)
++GTEXT(z_arm_reserved)
++GTEXT(z_armv5_exit_exc)
++
++/**
++ * @brief Return from an exception
++ *
++ * Called in system mode with sp pointing at the exception stack frame.
++ *
++ * ARMv5 has no RFE, and system mode has no SPSR, so the return address and
++ * the target CPSR are handed over to supervisor mode (which does have an
++ * SPSR) and the actual return is done with `movs pc, lr`. IRQs and FIQs must
++ * stay masked all the way through, otherwise an interrupt taken in between
++ * would clobber lr_svc/spsr_svc.
++ */
++SECTION_SUBSEC_FUNC(TEXT, _HandlerModeExit, z_armv5_exit_exc)
++
++	/* decrement exception depth */
++	get_cpu	r2
++	ldrb	r1, [r2, #_cpu_offset_to_exc_depth]
++	sub	r1, r1, #1
++	strb	r1, [r2, #_cpu_offset_to_exc_depth]
++
++	ldr	r0, [sp, #24]			/* return address */
++	ldr	r1, [sp, #28]			/* CPSR to return to */
++
++	msr	cpsr_c, #(MODE_SVC | I_BIT | F_BIT)
++	mov	lr, r0
++	msr	spsr_cxsf, r1
++	msr	cpsr_c, #(MODE_SYS | I_BIT | F_BIT)
++
++	ldmia	sp!, {r0-r3, r12, lr}
++	add	sp, sp, #8			/* drop saved pc/xpsr */
++
++	msr	cpsr_c, #(MODE_SVC | I_BIT | F_BIT)
++	movs	pc, lr
++
++/**
++ * @brief Undefined instruction exception handler
++ */
++SECTION_SUBSEC_FUNC(TEXT, __exc, z_arm_undef_instruction)
++	/*
++	 * The faulting instruction is at lr-4 in ARM state and at lr-2 in
++	 * Thumb state. sp already points at this mode's scratch area, so it
++	 * can be borrowed to free up a register.
++	 */
++	str	r0, [sp]
++	mrs	r0, spsr
++	tst	r0, #T_BIT
++	subeq	lr, lr, #4
++	subne	lr, lr, #2
++	ldr	r0, [sp]
++
++	z_armv5_enter_exc
++	bl	z_arm_fault_undef_instruction
++	b	z_armv5_exit_exc
++
++/**
++ * @brief Prefetch abort exception handler
++ */
++SECTION_SUBSEC_FUNC(TEXT, __exc, z_arm_prefetch_abort)
++	sub	lr, lr, #4
++	z_armv5_enter_exc
++	bl	z_arm_fault_prefetch
++	b	z_armv5_exit_exc
++
++/**
++ * @brief Data abort exception handler
++ */
++SECTION_SUBSEC_FUNC(TEXT, __exc, z_arm_data_abort)
++	sub	lr, lr, #8
++	z_armv5_enter_exc
++	bl	z_arm_fault_data
++	b	z_armv5_exit_exc
++
++/**
++ * @brief FIQ handler
++ *
++ * FIQs are not used by this port; treat one as a fatal CPU exception rather
++ * than silently returning into a system that cannot make progress.
++ */
++SECTION_SUBSEC_FUNC(TEXT, __exc, z_arm_fiq)
++	sub	lr, lr, #4
++	z_armv5_enter_exc
++	mov	r1, r0
++	mov	r0, #0				/* K_ERR_CPU_EXCEPTION */
++	bl	z_arm_fatal_error
++	b	z_armv5_exit_exc
++
++/**
++ * @brief Reserved vector
++ */
++SECTION_SUBSEC_FUNC(TEXT, __exc, z_arm_reserved)
++	z_armv5_enter_exc
++	mov	r1, r0
++	mov	r0, #0				/* K_ERR_CPU_EXCEPTION */
++	bl	z_arm_fatal_error
++	b	z_armv5_exit_exc
++
++/**
++ * @brief Supervisor call handler
++ *
++ * Under CONFIG_USE_SWITCH the svc instruction is only used for IRQ offloading
++ * and for software generated fatal exceptions (k_oops()/k_panic()).
++ */
++SECTION_SUBSEC_FUNC(TEXT, __exc, z_arm_svc)
++	z_armv5_enter_exc
++
++	/* Recover the svc immediate from the instruction that trapped. */
++	ldr	r1, [r0, #28]			/* interrupted CPSR */
++	ldr	r2, [r0, #24]			/* address after the svc */
++	tst	r1, #T_BIT
++	bne	1f
++	ldr	r1, [r2, #-4]			/* ARM: svc #imm24 */
++	bic	r1, r1, #0xff000000
++	b	2f
++1:
++	ldrb	r1, [r2, #-2]			/* Thumb: svc #imm8 */
++2:
++	cmp	r1, #_SVC_CALL_RUNTIME_EXCEPT
++	beq	_oops
++
++#ifdef CONFIG_IRQ_OFFLOAD
++	cmp	r1, #_SVC_CALL_IRQ_OFFLOAD
++	bne	_svc_inv
++
++	/* Account the offloaded ISR like a real interrupt. */
++	get_cpu	r2
++	ldr	r3, [r2, #___cpu_t_nested_OFFSET]
++	add	r3, r3, #1
++	str	r3, [r2, #___cpu_t_nested_OFFSET]
++
++	cmp	r3, #1
++	bhi	1f
++	mov	r0, sp
++	ldr	sp, =(z_interrupt_stacks + CONFIG_ISR_STACK_SIZE)
++	stmdb	sp!, {r0, r1}
++1:
++	bl	z_irq_do_offload
++	b	z_armv5_irq_done
++#endif /* CONFIG_IRQ_OFFLOAD */
++
++_svc_inv:
++	mov	r1, r0
++	mov	r0, #0				/* K_ERR_CPU_EXCEPTION */
++	bl	z_arm_fatal_error
++	b	z_armv5_exit_exc
++
++_oops:
++	/* r0 already points at the exception stack frame */
++	mov	r1, #0				/* callee_regs (Cortex-M only) */
++	mov	r2, #0				/* exc_return (Cortex-M only) */
++	bl	z_do_kernel_oops
++	b	z_armv5_exit_exc
+diff --git a/arch/arm/core/arm9/fault.c b/arch/arm/core/arm9/fault.c
+new file mode 100644
+index 00000000000..55d097359dd
+--- /dev/null
++++ b/arch/arm/core/arm9/fault.c
+@@ -0,0 +1,121 @@
++/*
++ * Copyright (c) 2026 Takayuki Goto
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++/**
++ * @file
++ * @brief Fault handlers for ARMv5 (ARM9 / XScale)
++ */
++
++#include <zephyr/kernel.h>
++#include <zephyr/arch/exception.h>
++#include <kernel_internal.h>
++#include <zephyr/arch/arm/arm9/lib_helpers.h>
++#include <zephyr/logging/log.h>
++
++LOG_MODULE_DECLARE(os, CONFIG_KERNEL_LOG_LEVEL);
++
++/**
++ * @brief Map an ARMv5 fault status code onto a Zephyr fatal error reason
++ */
++static uint32_t fault_reason(uint32_t fsr, uint32_t addr, const char *kind)
++{
++	uint32_t status = fsr & FSR_STATUS_MASK;
++	uint32_t reason = K_ERR_CPU_EXCEPTION;
++	const char *desc;
++
++	switch (status) {
++	case FSR_ALIGNMENT:
++		desc = "Alignment fault";
++		reason = K_ERR_ARM_ALIGNMENT_FAULT;
++		break;
++	case FSR_TRANSLATION_SECTION:
++		desc = "Section translation fault";
++		reason = K_ERR_ARM_TRANSLATION_FAULT;
++		break;
++	case FSR_TRANSLATION_PAGE:
++		desc = "Page translation fault";
++		reason = K_ERR_ARM_TRANSLATION_FAULT_2ND_LEVEL;
++		break;
++	case FSR_DOMAIN_SECTION:
++		desc = "Section domain fault";
++		reason = K_ERR_ARM_DOMAIN_FAULT_1ST_LEVEL;
++		break;
++	case FSR_DOMAIN_PAGE:
++		desc = "Page domain fault";
++		reason = K_ERR_ARM_DOMAIN_FAULT_2ND_LEVEL;
++		break;
++	case FSR_PERMISSION_SECTION:
++		desc = "Section permission fault";
++		reason = K_ERR_ARM_PERMISSION_FAULT;
++		break;
++	case FSR_PERMISSION_PAGE:
++		desc = "Page permission fault";
++		reason = K_ERR_ARM_PERMISSION_FAULT_2ND_LEVEL;
++		break;
++	case FSR_EXT_ABORT_LINEFETCH_S:
++	case FSR_EXT_ABORT_LINEFETCH_P:
++	case FSR_EXT_ABORT_NONLINEFETCH_S:
++	case FSR_EXT_ABORT_NONLINEFETCH_P:
++		desc = "External abort";
++		reason = K_ERR_ARM_SYNC_EXTERNAL_ABORT;
++		break;
++	case FSR_EXT_ABORT_TT_L1:
++	case FSR_EXT_ABORT_TT_L2:
++		desc = "External abort on translation table walk";
++		reason = K_ERR_ARM_SYNC_EXTERNAL_ABORT;
++		break;
++	default:
++		desc = "Unknown fault";
++		break;
++	}
++
++	LOG_ERR("%s: %s (FSR 0x%08x, domain %u) at 0x%08x", kind, desc, fsr,
++		(fsr >> FSR_DOMAIN_SHIFT) & FSR_DOMAIN_MASK, addr);
++
++	return IS_ENABLED(CONFIG_SIMPLIFIED_EXCEPTION_CODES) ? K_ERR_CPU_EXCEPTION : reason;
++}
++
++/**
++ * @brief Undefined instruction fault handler
++ */
++bool z_arm_fault_undef_instruction(struct arch_esf *esf)
++{
++	uint32_t reason = IS_ENABLED(CONFIG_SIMPLIFIED_EXCEPTION_CODES)
++				  ? K_ERR_CPU_EXCEPTION
++				  : K_ERR_ARM_UNDEFINED_INSTRUCTION;
++
++	LOG_ERR("Undefined instruction at 0x%08x", esf->basic.pc);
++
++	z_arm_fatal_error(reason, esf);
++
++	return true;
++}
++
++/**
++ * @brief Prefetch abort fault handler
++ *
++ * ARMv5 has no IFAR, so the faulting address is the recorded return address.
++ */
++bool z_arm_fault_prefetch(struct arch_esf *esf)
++{
++	uint32_t reason = fault_reason(__get_IFSR(), esf->basic.pc, "Prefetch abort");
++
++	z_arm_fatal_error(reason, esf);
++
++	return true;
++}
++
++/**
++ * @brief Data abort fault handler
++ */
++bool z_arm_fault_data(struct arch_esf *esf)
++{
++	uint32_t reason = fault_reason(__get_DFSR(), __get_DFAR(), "Data abort");
++
++	z_arm_fatal_error(reason, esf);
++
++	return true;
++}
+diff --git a/arch/arm/core/arm9/include/cmsis_core.h b/arch/arm/core/arm9/include/cmsis_core.h
+new file mode 100644
+index 00000000000..513cc23ac07
+--- /dev/null
++++ b/arch/arm/core/arm9/include/cmsis_core.h
+@@ -0,0 +1,18 @@
++/*
++ * Copyright (c) 2026 Takayuki Goto
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++/*
++ * ARMv5 predates CMSIS-Core, but a fair amount of common Zephyr ARM code
++ * includes <cmsis_core.h> unconditionally for the __DSB()/__WFI()/... family
++ * of intrinsics. Provide those from the ARMv5 CP15 helpers instead.
++ */
++
++#ifndef ZEPHYR_ARCH_ARM_CORE_ARM9_CMSIS_CORE_H_
++#define ZEPHYR_ARCH_ARM_CORE_ARM9_CMSIS_CORE_H_
++
++#include <zephyr/arch/arm/arm9/lib_helpers.h>
++
++#endif /* ZEPHYR_ARCH_ARM_CORE_ARM9_CMSIS_CORE_H_ */
+diff --git a/arch/arm/core/arm9/irq_init.c b/arch/arm/core/arm9/irq_init.c
+new file mode 100644
+index 00000000000..18459b22cb7
+--- /dev/null
++++ b/arch/arm/core/arm9/irq_init.c
+@@ -0,0 +1,23 @@
++/*
++ * Copyright (c) 2026 Takayuki Goto
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++/**
++ * @file
++ * @brief ARMv5 interrupt initialization
++ */
++
++#include <zephyr/arch/cpu.h>
++
++/**
++ * @brief Initialize interrupts
++ *
++ * ARMv5 cores have no architectural interrupt controller, so this always
++ * defers to the SoC.
++ */
++void z_arm_interrupt_init(void)
++{
++	z_soc_irq_init();
++}
+diff --git a/arch/arm/core/arm9/irq_manage.c b/arch/arm/core/arm9/irq_manage.c
+new file mode 100644
+index 00000000000..b4a0de6d26d
+--- /dev/null
++++ b/arch/arm/core/arm9/irq_manage.c
+@@ -0,0 +1,65 @@
++/*
++ * Copyright (c) 2026 Takayuki Goto
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++/**
++ * @file
++ * @brief ARMv5 interrupt management
++ *
++ * ARMv5 cores only distinguish IRQ from FIQ; every other aspect of interrupt
++ * control lives in the SoC's interrupt controller, reached through the
++ * z_soc_irq_*() interface.
++ */
++
++#include <zephyr/kernel.h>
++#include <zephyr/arch/cpu.h>
++#include <zephyr/sys/__assert.h>
++#include <zephyr/toolchain.h>
++#include <zephyr/linker/sections.h>
++#include <zephyr/sw_isr_table.h>
++#include <zephyr/irq.h>
++#include <zephyr/tracing/tracing.h>
++#include <zephyr/pm/pm.h>
++
++void z_arm_fatal_error(unsigned int reason, const struct arch_esf *esf);
++
++/**
++ * @brief Spurious interrupt handler
++ *
++ * Installed in all _sw_isr_table slots at boot time.
++ */
++void z_irq_spurious(const void *unused)
++{
++	ARG_UNUSED(unused);
++
++	z_arm_fatal_error(K_ERR_SPURIOUS_IRQ, NULL);
++}
++
++#ifdef CONFIG_PM
++void _arch_isr_direct_pm(void)
++{
++	unsigned int key;
++
++	key = irq_lock();
++
++	if (_kernel.idle) {
++		_kernel.idle = 0;
++		pm_system_resume();
++	}
++
++	irq_unlock(key);
++}
++#endif
++
++#ifdef CONFIG_DYNAMIC_INTERRUPTS
++int arch_irq_connect_dynamic(unsigned int irq, unsigned int priority,
++			     void (*routine)(const void *parameter), const void *parameter,
++			     uint32_t flags)
++{
++	z_isr_install(irq, routine, parameter);
++	z_arm_irq_priority_set(irq, priority, flags);
++	return irq;
++}
++#endif /* CONFIG_DYNAMIC_INTERRUPTS */
+diff --git a/arch/arm/core/arm9/isr_wrapper.S b/arch/arm/core/arm9/isr_wrapper.S
+new file mode 100644
+index 00000000000..7fbff2659e7
+--- /dev/null
++++ b/arch/arm/core/arm9/isr_wrapper.S
+@@ -0,0 +1,154 @@
++/*
++ * Copyright (c) 2026 Takayuki Goto
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++/**
++ * @file
++ * @brief ARMv5 IRQ entry point
++ *
++ * Demuxes the active interrupt through _sw_isr_table and, on the way out of
++ * the outermost interrupt, asks the scheduler whether another thread should
++ * run.
++ *
++ * ARMv5 cores have no architectural interrupt controller, so
++ * CONFIG_ARM_CUSTOM_INTERRUPT_CONTROLLER is mandatory and the SoC provides
++ * z_soc_irq_get_active()/z_soc_irq_eoi().
++ */
++
++#include <zephyr/toolchain.h>
++#include <zephyr/linker/sections.h>
++#include <offsets_short.h>
++#include <zephyr/arch/cpu.h>
++#include <zephyr/sw_isr_table.h>
++#include "macro_priv.inc"
++
++_ASM_FILE_PROLOGUE
++
++GDATA(_sw_isr_table)
++GDATA(z_interrupt_stacks)
++
++GTEXT(_isr_wrapper)
++GTEXT(z_armv5_irq_done)
++GTEXT(z_armv5_exit_exc)
++GTEXT(z_arm_context_switch)
++
++SECTION_FUNC(TEXT, _isr_wrapper)
++	sub	lr, lr, #4
++	z_armv5_enter_exc
++
++	/* Increment interrupt nesting count */
++	get_cpu	r2
++	ldr	r0, [r2, #___cpu_t_nested_OFFSET]
++	add	r0, r0, #1
++	str	r0, [r2, #___cpu_t_nested_OFFSET]
++
++	/*
++	 * On the outermost interrupt, move off the interrupted thread's stack
++	 * and onto the dedicated interrupt stack so that ISR stack usage does
++	 * not depend on whichever thread happened to be running. The old sp is
++	 * pushed so that z_armv5_irq_done() can restore it.
++	 */
++	cmp	r0, #1
++	bhi	1f
++	mov	r0, sp
++	ldr	sp, =(z_interrupt_stacks + CONFIG_ISR_STACK_SIZE)
++	stmdb	sp!, {r0, r1}
++1:
++
++#ifdef CONFIG_TRACING_ISR
++	bl	sys_trace_isr_enter
++#endif
++
++#ifdef CONFIG_PM
++	/*
++	 * All interrupts are still disabled here, so the tickless idle
++	 * bookkeeping cannot be interrupted halfway through.
++	 */
++	ldr	r2, =_kernel
++	ldr	r0, [r2, #_kernel_offset_to_idle]
++	cmp	r0, #0
++	beq	_idle_state_cleared
++	mov	r1, #0
++	str	r1, [r2, #_kernel_offset_to_idle]
++	bl	pm_system_resume
++_idle_state_cleared:
++#endif /* CONFIG_PM */
++
++	bl	z_soc_irq_get_active
++	stmdb	sp!, {r0, r1}
++
++	/* Skip the dispatch entirely for a spurious interrupt. */
++	ldr	r1, =(CONFIG_NUM_IRQS * 8)
++	mov	r2, r0, lsl #3
++	cmp	r2, r1
++	bhs	spurious_continue
++
++	ldr	r1, =_sw_isr_table
++	add	r1, r1, r2
++	ldm	r1, {r0, r3}			/* arg in r0, ISR in r3 */
++
++#ifdef CONFIG_ARMV5_IRQ_NESTING
++	/*
++	 * Only unmask while running the ISR when the SoC's interrupt
++	 * controller masks the active source itself. ARMv5 designs usually
++	 * use a level sensitive controller (PL190, PXA ICU, ...) that keeps
++	 * the line asserted until the peripheral is serviced, in which case
++	 * unmasking here would re-enter this handler immediately and recurse
++	 * until the interrupt stack is gone.
++	 */
++	z_armv5_irq_enable r1
++	blx	r3
++	z_armv5_irq_disable r1
++#else
++	blx	r3
++#endif
++
++spurious_continue:
++	ldmia	sp!, {r0, r1}
++	bl	z_soc_irq_eoi
++
++#ifdef CONFIG_TRACING_ISR
++	bl	sys_trace_isr_exit
++#endif
++
++	/*
++	 * Shared with the irq_offload path in exc.S. This has to stay part of
++	 * _isr_wrapper's own section: the code above falls through into it.
++	 */
++z_armv5_irq_done:
++	/* Decrement interrupt nesting count */
++	get_cpu	r2
++	ldr	r0, [r2, #___cpu_t_nested_OFFSET]
++	sub	r0, r0, #1
++	str	r0, [r2, #___cpu_t_nested_OFFSET]
++
++	/* A nested interrupt never reschedules. */
++	cmp	r0, #0
++	bhi	__EXIT_INT
++
++	/* Back onto the interrupted thread's stack. */
++	ldmia	sp!, {r0, r1}
++	mov	sp, r0
++
++	ldr	r1, [r2, #___cpu_t_current_OFFSET]
++	stmdb	sp!, {r1, r2}
++	mov	r0, #0
++	bl	z_get_next_switch_handle
++	ldmia	sp!, {r1, r2}
++
++	cmp	r0, #0
++	beq	__EXIT_INT
++
++	/*
++	 * r0: incoming thread (switch handle)
++	 * r1: outgoing thread
++	 */
++	bl	z_arm_context_switch
++
++__EXIT_INT:
++#ifdef CONFIG_STACK_SENTINEL
++	bl	z_check_stack_sentinel
++#endif
++	b	z_armv5_exit_exc
+diff --git a/arch/arm/core/arm9/macro_priv.inc b/arch/arm/core/arm9/macro_priv.inc
+new file mode 100644
+index 00000000000..043a676bca4
+--- /dev/null
++++ b/arch/arm/core/arm9/macro_priv.inc
+@@ -0,0 +1,88 @@
++/*
++ * Copyright (c) 2026 Takayuki Goto
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#ifndef _ARM9_MACRO_PRIV_INC_
++#define _ARM9_MACRO_PRIV_INC_
++
++#include <zephyr/arch/cpu.h>
++#include <offsets_short.h>
++
++/*
++ * ARMv5 has neither TPIDRURO nor MPIDR, and this port is uniprocessor only,
++ * so the "current CPU" is always &_kernel.cpus[0].
++ */
++.macro get_cpu rreg0
++	ldr \rreg0, =_kernel
++	add \rreg0, \rreg0, #___kernel_t_cpus_OFFSET
++.endm
++
++/*
++ * Disable IRQs. ARMv5 has no CPS/CPSID, so CPSR has to be read back,
++ * modified and written.  Clobbers \rreg0.
++ */
++.macro z_armv5_irq_disable rreg0
++	mrs \rreg0, cpsr
++	orr \rreg0, \rreg0, #I_BIT
++	msr cpsr_c, \rreg0
++.endm
++
++/* Enable IRQs.  Clobbers \rreg0. */
++.macro z_armv5_irq_enable rreg0
++	mrs \rreg0, cpsr
++	bic \rreg0, \rreg0, #I_BIT
++	msr cpsr_c, \rreg0
++.endm
++
++/*
++ * Exception entry.
++ *
++ * Entered in one of the exception modes (IRQ/FIQ/ABT/UND/SVC) with:
++ *   - lr   : already corrected return address of the interrupted context
++ *   - spsr : CPSR of the interrupted context
++ *   - sp   : points at this mode's 3-word scratch area (see stacks.c).
++ *
++ * ARMv5 has no SRSDB/CPS, so the classic "vector stub" sequence is used:
++ * r0, lr_<exc> and spsr_<exc> are parked in the per-mode scratch area, the
++ * core is switched to system mode and the exception stack frame is then
++ * built on the system mode (i.e. thread or ISR) stack.
++ *
++ * On return: r0 points at the exception stack frame, and the CPU is in
++ * system mode with IRQ and FIQ masked.
++ *
++ * NOTE: threads and ISRs always execute in system mode in this port, so the
++ * lr saved in the frame below (r14_sys) really is the interrupted context's
++ * lr.
++ */
++.macro z_armv5_enter_exc
++	stmia	sp, {r0, lr}		/* scratch[0] = r0, scratch[1] = pc */
++	mrs	lr, spsr
++	str	lr, [sp, #8]		/* scratch[2] = interrupted CPSR */
++	mov	r0, sp			/* carry the scratch pointer in r0 */
++
++	msr	cpsr_c, #(MODE_SYS | I_BIT | F_BIT)
++
++	/* Build struct __basic_sf: r0, r1, r2, r3, r12, lr, pc, xpsr */
++	sub	sp, sp, #32
++	str	r1, [sp, #4]
++	str	r2, [sp, #8]
++	str	r3, [sp, #12]
++	str	r12, [sp, #16]
++	str	lr, [sp, #20]
++	ldmia	r0, {r1, r2, r3}	/* r1 = r0, r2 = pc, r3 = xpsr */
++	str	r1, [sp, #0]
++	str	r2, [sp, #24]
++	str	r3, [sp, #28]
++
++	mov	r0, sp
++
++	/* increment exception depth */
++	get_cpu	r2
++	ldrb	r1, [r2, #_cpu_offset_to_exc_depth]
++	add	r1, r1, #1
++	strb	r1, [r2, #_cpu_offset_to_exc_depth]
++.endm
++
++#endif /* _ARM9_MACRO_PRIV_INC_ */
+diff --git a/arch/arm/core/arm9/prep_c.c b/arch/arm/core/arm9/prep_c.c
+new file mode 100644
+index 00000000000..95d45591d72
+--- /dev/null
++++ b/arch/arm/core/arm9/prep_c.c
+@@ -0,0 +1,44 @@
++/*
++ * Copyright (c) 2026 Takayuki Goto
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++/**
++ * @file
++ * @brief Full C support initialization for ARMv5 cores
++ */
++
++#include <zephyr/kernel.h>
++#include <kernel_internal.h>
++#include <zephyr/linker/linker-defs.h>
++#include <zephyr/platform/hooks.h>
++#include <zephyr/arch/common/xip.h>
++#include <zephyr/arch/common/init.h>
++#include <arm9/stack.h>
++
++extern void z_armv5_vector_table_init(void);
++
++extern FUNC_NORETURN void z_cstart(void);
++
++/**
++ * @brief Prepare to and run C code
++ */
++FUNC_NORETURN void z_prep_c(void)
++{
++	soc_prep_hook();
++
++	arch_bss_zero();
++	arch_data_copy();
++
++#if defined(CONFIG_INIT_STACKS)
++	z_arm_init_stacks();
++#endif
++
++	z_armv5_vector_table_init();
++
++	z_arm_interrupt_init();
++
++	z_cstart();
++	CODE_UNREACHABLE;
++}
+diff --git a/arch/arm/core/arm9/reboot.c b/arch/arm/core/arm9/reboot.c
+new file mode 100644
+index 00000000000..556bc9900c9
+--- /dev/null
++++ b/arch/arm/core/arm9/reboot.c
+@@ -0,0 +1,36 @@
++/*
++ * Copyright (c) 2026 Takayuki Goto
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++/**
++ * @file
++ * @brief ARMv5 system reset
++ *
++ * ARMv5 has no architectural reset mechanism, so a warm reset is emulated by
++ * turning the MMU and the caches off and branching back to the reset vector.
++ * SoCs with a real reset controller should override sys_arch_reboot().
++ */
++
++#include <zephyr/kernel.h>
++#include <zephyr/sys/reboot.h>
++#include <zephyr/cache.h>
++#include <zephyr/arch/arm/arm9/lib_helpers.h>
++
++extern void z_arm_reset(void);
++
++void __weak sys_arch_reboot(int type)
++{
++	ARG_UNUSED(type);
++
++	__disable_irq();
++
++	(void)sys_cache_data_flush_and_invd_all();
++	__set_SCTLR(__get_SCTLR() & ~(SCTLR_M_BIT | SCTLR_C_BIT | SCTLR_I_BIT));
++	__ISB();
++
++	z_arm_reset();
++
++	CODE_UNREACHABLE;
++}
+diff --git a/arch/arm/core/arm9/reset.S b/arch/arm/core/arm9/reset.S
+new file mode 100644
+index 00000000000..25c283826ec
+--- /dev/null
++++ b/arch/arm/core/arm9/reset.S
+@@ -0,0 +1,103 @@
++/*
++ * Copyright (c) 2026 Takayuki Goto
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++/**
++ * @file
++ * @brief ARMv5 reset handler
++ *
++ * Brings the core into a known state (MMU and caches off, caches and TLBs
++ * invalidated), installs one stack per processor mode and hands over to
++ * z_prep_c().
++ */
++
++#include <zephyr/toolchain.h>
++#include <zephyr/linker/sections.h>
++#include <zephyr/arch/cpu.h>
++#include <offsets_short.h>
++#include "vector_table.h"
++#include "macro_priv.inc"
++
++_ASM_FILE_PROLOGUE
++
++GTEXT(z_arm_reset)
++GDATA(z_arm_svc_stack)
++GDATA(z_arm_sys_stack)
++GDATA(z_arm_fiq_stack)
++GDATA(z_arm_abort_stack)
++GDATA(z_arm_undef_stack)
++#if defined(CONFIG_SOC_RESET_HOOK)
++GTEXT(soc_reset_hook)
++#endif
++
++/*
++ * Each exception mode keeps a three word scratch area at the very top of its
++ * stack; z_armv5_enter_exc() parks r0, lr_<exc> and spsr_<exc> there.
++ */
++#define EXC_SCRATCH_SIZE	12
++
++SECTION_SUBSEC_FUNC(TEXT, _reset_section, z_arm_reset)
++SECTION_SUBSEC_FUNC(TEXT, _reset_section, __start)
++
++	/*
++	 * Make sure we are in SVC mode with both IRQ and FIQ masked, whatever
++	 * the boot loader left behind.
++	 */
++	msr	cpsr_c, #(MODE_SVC | I_BIT | F_BIT)
++
++	/*
++	 * Turn the MMU, the caches and the branch predictor off. Zephyr sets
++	 * these up itself later on; a boot loader (or a warm reset) may well
++	 * have left them enabled with stale translations.
++	 */
++	mrc	p15, 0, r0, c1, c0, 0
++	bic	r0, r0, #(SCTLR_M_BIT | SCTLR_C_BIT | SCTLR_A_BIT)
++	bic	r0, r0, #SCTLR_I_BIT
++	bic	r0, r0, #SCTLR_Z_BIT
++	bic	r0, r0, #SCTLR_V_BIT
++	mcr	p15, 0, r0, c1, c0, 0
++
++	mov	r0, #0
++	mcr	p15, 0, r0, c7, c7, 0		/* invalidate I and D caches */
++	mcr	p15, 0, r0, c7, c10, 4		/* drain write buffer */
++	mcr	p15, 0, r0, c8, c7, 0		/* invalidate I and D TLBs */
++	mcr	p15, 0, r0, c13, c0, 0		/* reset FCSE PID */
++
++	/*
++	 * Install one stack per mode. The exception modes only ever use the
++	 * three word scratch area at the top of their stack: the handlers
++	 * themselves run in system mode on the interrupted stack.
++	 */
++	ldr	r0, =(z_arm_fiq_stack + CONFIG_ARMV5_FIQ_STACK_SIZE - EXC_SCRATCH_SIZE)
++	msr	cpsr_c, #(MODE_FIQ | I_BIT | F_BIT)
++	mov	sp, r0
++
++	ldr	r0, =(z_arm_irq_stack + CONFIG_ARMV5_EXCEPTION_STACK_SIZE - EXC_SCRATCH_SIZE)
++	msr	cpsr_c, #(MODE_IRQ | I_BIT | F_BIT)
++	mov	sp, r0
++
++	ldr	r0, =(z_arm_abort_stack + CONFIG_ARMV5_EXCEPTION_STACK_SIZE - EXC_SCRATCH_SIZE)
++	msr	cpsr_c, #(MODE_ABT | I_BIT | F_BIT)
++	mov	sp, r0
++
++	ldr	r0, =(z_arm_undef_stack + CONFIG_ARMV5_EXCEPTION_STACK_SIZE - EXC_SCRATCH_SIZE)
++	msr	cpsr_c, #(MODE_UND | I_BIT | F_BIT)
++	mov	sp, r0
++
++	ldr	r0, =(z_arm_svc_stack + CONFIG_ARMV5_SVC_STACK_SIZE - EXC_SCRATCH_SIZE)
++	msr	cpsr_c, #(MODE_SVC | I_BIT | F_BIT)
++	mov	sp, r0
++
++	/* Threads and exception handlers run in system mode. */
++	ldr	r0, =(z_arm_sys_stack + CONFIG_ARMV5_SYS_STACK_SIZE)
++	msr	cpsr_c, #(MODE_SYS | I_BIT | F_BIT)
++	mov	sp, r0
++
++#if defined(CONFIG_SOC_RESET_HOOK)
++	bl	soc_reset_hook
++#endif
++
++	ldr	r0, =z_prep_c
++	bx	r0
+diff --git a/arch/arm/core/arm9/stacks.c b/arch/arm/core/arm9/stacks.c
+new file mode 100644
+index 00000000000..af1e5b358e3
+--- /dev/null
++++ b/arch/arm/core/arm9/stacks.c
+@@ -0,0 +1,51 @@
++/*
++ * Copyright (c) 2026 Takayuki Goto
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++/**
++ * @file
++ * @brief Per-mode stacks for ARMv5 cores
++ *
++ * Threads and exception handlers both run in system mode. The five exception
++ * modes only ever touch the three word scratch area at the very top of their
++ * stack (see z_armv5_enter_exc()), but a full stack is still reserved for each
++ * so that the mode can be given real work later without changing the boot
++ * code.
++ *
++ * The system mode stack is the stack z_prep_c()/z_cstart() run on, up to the
++ * point where the kernel switches into the main thread.
++ */
++
++#include <zephyr/kernel.h>
++#include <zephyr/toolchain.h>
++#include <string.h>
++#include <kernel_internal.h>
++#include <arm9/stack.h>
++
++/*
++ * These live in .noinit on purpose: z_prep_c() runs on the system mode stack
++ * while it zeroes .bss, so a stack placed there would erase its own frame.
++ */
++#define STACK_DEFINE(name, size) uint8_t __noinit __aligned(8) name[size]
++
++STACK_DEFINE(z_arm_fiq_stack, CONFIG_ARMV5_FIQ_STACK_SIZE);
++STACK_DEFINE(z_arm_irq_stack, CONFIG_ARMV5_EXCEPTION_STACK_SIZE);
++STACK_DEFINE(z_arm_abort_stack, CONFIG_ARMV5_EXCEPTION_STACK_SIZE);
++STACK_DEFINE(z_arm_undef_stack, CONFIG_ARMV5_EXCEPTION_STACK_SIZE);
++STACK_DEFINE(z_arm_svc_stack, CONFIG_ARMV5_SVC_STACK_SIZE);
++STACK_DEFINE(z_arm_sys_stack, CONFIG_ARMV5_SYS_STACK_SIZE);
++
++#if defined(CONFIG_INIT_STACKS)
++void z_arm_init_stacks(void)
++{
++	memset(z_arm_fiq_stack, 0xAA, sizeof(z_arm_fiq_stack));
++	memset(z_arm_irq_stack, 0xAA, sizeof(z_arm_irq_stack));
++	memset(z_arm_abort_stack, 0xAA, sizeof(z_arm_abort_stack));
++	memset(z_arm_undef_stack, 0xAA, sizeof(z_arm_undef_stack));
++	memset(z_arm_svc_stack, 0xAA, sizeof(z_arm_svc_stack));
++	memset(K_KERNEL_STACK_BUFFER(z_interrupt_stacks[0]), 0xAA,
++	       K_KERNEL_STACK_SIZEOF(z_interrupt_stacks[0]));
++}
++#endif
+diff --git a/arch/arm/core/arm9/switch.S b/arch/arm/core/arm9/switch.S
+new file mode 100644
+index 00000000000..8b9d022f896
+--- /dev/null
++++ b/arch/arm/core/arm9/switch.S
+@@ -0,0 +1,62 @@
++/*
++ * Copyright (c) 2026 Takayuki Goto
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++/**
++ * @file
++ * @brief Thread context switching for ARMv5 (ARM9/XScale)
++ */
++
++#include <zephyr/toolchain.h>
++#include <zephyr/linker/sections.h>
++#include <zephyr/arch/cpu.h>
++#include <offsets_short.h>
++#include <zephyr/kernel.h>
++#include "macro_priv.inc"
++
++_ASM_FILE_PROLOGUE
++
++GTEXT(z_arm_context_switch)
++
++/*
++ * void z_arm_context_switch(struct k_thread *new, struct k_thread *old);
++ *
++ * Called either from arch_switch() (cooperative) or from z_armv5_irq_done()
++ * (preemptive). Runs in system mode, so the sp/lr saved below are r13_sys and
++ * r14_sys, i.e. the registers threads actually run on.
++ */
++SECTION_FUNC(TEXT, z_arm_context_switch)
++
++	ldr	r2, =_thread_offset_to_callee_saved
++	add	r2, r1, r2
++	stm	r2, {r4-r11, sp, lr}
++
++	/* hand the exception depth over to the incoming thread */
++	get_cpu	r2
++	ldrb	r3, [r2, #_cpu_offset_to_exc_depth]
++	strb	r3, [r1, #_thread_offset_to_exception_depth]
++	ldrb	r3, [r0, #_thread_offset_to_exception_depth]
++	strb	r3, [r2, #_cpu_offset_to_exc_depth]
++
++	/*
++	 * Publish the outgoing thread as its own switch handle. This must
++	 * happen only once all of its state has been saved; ARMv5 has no DSB,
++	 * so drain the write buffer instead.
++	 */
++	mov	r3, #0
++	mcr	p15, 0, r3, c7, c10, 4
++	str	r1, [r1, #___thread_t_switch_handle_OFFSET]
++
++	ldr	r2, =_thread_offset_to_callee_saved
++	add	r2, r0, r2
++	ldm	r2, {r4-r11, sp, lr}
++
++#ifdef CONFIG_INSTRUMENT_THREAD_SWITCHING
++	stmdb	sp!, {r0, lr}
++	bl	z_thread_mark_switched_in
++	ldmia	sp!, {r0, lr}
++#endif
++
++	bx	lr
+diff --git a/arch/arm/core/arm9/thread.c b/arch/arm/core/arm9/thread.c
+new file mode 100644
+index 00000000000..230b22a57ac
+--- /dev/null
++++ b/arch/arm/core/arm9/thread.c
+@@ -0,0 +1,70 @@
++/*
++ * Copyright (c) 2026 Takayuki Goto
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++/**
++ * @file
++ * @brief New thread creation for ARMv5 (ARM9 / XScale)
++ *
++ * A thread is born through the exception return path: arch_new_thread() lays
++ * an exception stack frame at the top of the thread stack and points the
++ * thread's saved lr at z_armv5_exit_exc(), so the very first context switch
++ * into the thread "returns from an exception" straight into z_thread_entry().
++ */
++
++#include <zephyr/kernel.h>
++#include <kernel_internal.h>
++#include <zephyr/llext/symbol.h>
++#include <zephyr/arch/arm/arm9/cpu.h>
++#include <stdbool.h>
++#include <errno.h>
++
++extern void z_armv5_exit_exc(void);
++
++void arch_new_thread(struct k_thread *thread, k_thread_stack_t *stack, char *stack_ptr,
++		     k_thread_entry_t entry, void *p1, void *p2, void *p3)
++{
++	struct __basic_sf *iframe;
++
++	iframe = Z_STACK_PTR_TO_FRAME(struct __basic_sf, stack_ptr);
++
++	iframe->pc = (uint32_t)z_thread_entry;
++	iframe->a1 = (uint32_t)entry;
++	iframe->a2 = (uint32_t)p1;
++	iframe->a3 = (uint32_t)p2;
++	iframe->a4 = (uint32_t)p3;
++	iframe->lr = 0U;
++	iframe->ip = 0U;
++
++	/*
++	 * Threads run in system mode with imprecise aborts masked. ARMv5 has
++	 * no Thumb-2, so a Zephyr build is always ARM state and T_BIT stays
++	 * clear.
++	 */
++	iframe->xpsr = A_BIT | MODE_SYS;
++#if defined(CONFIG_BIG_ENDIAN)
++	iframe->xpsr |= E_BIT;
++#endif
++
++	thread->callee_saved.psp = (uint32_t)iframe;
++	thread->arch.basepri = 0;
++	thread->arch.swap_return_value = 0;
++
++	thread->switch_handle = thread;
++	/* thread birth happens through the exception return path */
++	thread->arch.exception_depth = 1;
++	thread->callee_saved.lr = (uint32_t)z_armv5_exit_exc;
++}
++
++int arch_coprocessors_disable(struct k_thread *thread)
++{
++	ARG_UNUSED(thread);
++
++	/*
++	 * There is no per-thread coprocessor state to drop: this port has no
++	 * VFP support and leaves the XScale DSP coprocessor disabled.
++	 */
++	return -ENOTSUP;
++}
+diff --git a/arch/arm/core/arm9/vector_relocate.c b/arch/arm/core/arm9/vector_relocate.c
+new file mode 100644
+index 00000000000..31205a5e25c
+--- /dev/null
++++ b/arch/arm/core/arm9/vector_relocate.c
+@@ -0,0 +1,59 @@
++/*
++ * Copyright (c) 2026 Takayuki Goto
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++/**
++ * @file
++ * @brief ARMv5 exception vector installation
++ *
++ * ARMv5 cores fetch exception vectors from either 0x00000000 or 0xFFFF0000
++ * (SCTLR.V), never from a programmable base address: there is no VBAR. Unless
++ * the image happens to be linked so that _vector_table already sits at the
++ * vector base, the 64-byte position independent vector block therefore has to
++ * be copied there at boot.
++ */
++
++#include <zephyr/kernel.h>
++#include <zephyr/arch/arm/arm9/lib_helpers.h>
++
++extern void *_vector_table[];
++
++void z_armv5_vector_table_init(void)
++{
++	uintptr_t base = VECTOR_BASE_LOW;
++
++	__set_SCTLR(__get_SCTLR() & ~SCTLR_V_BIT);
++	__ISB();
++
++	if (base != (uintptr_t)_vector_table) {
++		/*
++		 * Copied a word at a time rather than with memcpy(): the low
++		 * vector base is address 0, and the compiler is entitled to
++		 * assume memcpy() is never handed a null pointer.
++		 */
++		volatile uint32_t *dst = (volatile uint32_t *)base;
++		const uint32_t *src = (const uint32_t *)_vector_table;
++
++		for (size_t i = 0; i < VECTOR_TABLE_SIZE / sizeof(uint32_t); i++) {
++			dst[i] = src[i];
++		}
++
++		/*
++		 * The copy went out through the data side. Clean it out to
++		 * memory and drop the instruction cache so that the very
++		 * first exception fetches the new vectors rather than
++		 * whatever used to be at the vector base. This is done with
++		 * the CP15 operations directly because it has to work
++		 * regardless of CONFIG_CACHE_MANAGEMENT.
++		 */
++		for (uintptr_t addr = base; addr < base + VECTOR_TABLE_SIZE;
++		     addr += CONFIG_DCACHE_LINE_SIZE) {
++			MCR15(c7, 0, c10, 1, addr);
++		}
++		__DSB();
++		MCR15(c7, 0, c5, 0, 0);
++		__ISB();
++	}
++}
+diff --git a/arch/arm/core/arm9/vector_table.S b/arch/arm/core/arm9/vector_table.S
+new file mode 100644
+index 00000000000..5c8b4cc1afe
+--- /dev/null
++++ b/arch/arm/core/arm9/vector_table.S
+@@ -0,0 +1,51 @@
++/*
++ * Copyright (c) 2026 Takayuki Goto
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++/**
++ * @file
++ * @brief ARMv5 exception vector table
++ *
++ * ARMv5 cores fetch their exception vectors either from 0x00000000 or, when
++ * SCTLR.V is set, from 0xFFFF0000. Neither address is necessarily where the
++ * image happens to be linked, so the table is written in a fully position
++ * independent form: eight `ldr pc, [pc, #24]` instructions followed by the
++ * eight handler addresses. The resulting 64-byte block can be memcpy()'d to
++ * the vector base by z_armv5_vector_table_init().
++ *
++ * `ldr pc, [pc, #24]` at offset N reads the word at N + 8 + 24 == N + 32,
++ * i.e. entry N of the address table that starts right after the branches.
++ */
++
++#include <zephyr/toolchain.h>
++#include <zephyr/linker/sections.h>
++#include "vector_table.h"
++
++_ASM_FILE_PROLOGUE
++
++SECTION_SUBSEC_FUNC(exc_vector_table,_vector_table_section,_vector_table)
++	ldr pc, [pc, #24]	/* reset             offset 0x00 */
++	ldr pc, [pc, #24]	/* undefined instr   offset 0x04 */
++	ldr pc, [pc, #24]	/* supervisor call   offset 0x08 */
++	ldr pc, [pc, #24]	/* prefetch abort    offset 0x0c */
++	ldr pc, [pc, #24]	/* data abort        offset 0x10 */
++	ldr pc, [pc, #24]	/* reserved          offset 0x14 */
++	ldr pc, [pc, #24]	/* IRQ               offset 0x18 */
++	ldr pc, [pc, #24]	/* FIQ               offset 0x1c */
++
++GDATA(_vector_table_addrs)
++_vector_table_addrs:
++	.word z_arm_reset
++	.word z_arm_undef_instruction
++	.word z_arm_svc
++	.word z_arm_prefetch_abort
++	.word z_arm_data_abort
++	.word z_arm_reserved
++#ifdef CONFIG_GEN_SW_ISR_TABLE
++	.word _isr_wrapper
++#else
++	.word z_irq_spurious
++#endif
++	.word z_arm_fiq
+diff --git a/arch/arm/core/arm9/vector_table.h b/arch/arm/core/arm9/vector_table.h
+new file mode 100644
+index 00000000000..2ee21e8a321
+--- /dev/null
++++ b/arch/arm/core/arm9/vector_table.h
+@@ -0,0 +1,49 @@
++/*
++ * Copyright (c) 2026 Takayuki Goto
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++/**
++ * @file
++ * @brief Definitions for the ARMv5 boot vector table
++ */
++
++#ifndef _ARM9_VECTOR_TABLE__H_
++#define _ARM9_VECTOR_TABLE__H_
++
++#ifdef _ASMLANGUAGE
++
++#include <zephyr/toolchain.h>
++#include <zephyr/linker/sections.h>
++#include <zephyr/sys/util.h>
++
++GTEXT(__start)
++GDATA(_vector_table)
++
++GTEXT(z_arm_reset)
++GTEXT(z_arm_undef_instruction)
++GTEXT(z_arm_svc)
++GTEXT(z_arm_prefetch_abort)
++GTEXT(z_arm_data_abort)
++GTEXT(z_arm_fiq)
++GTEXT(z_arm_reserved)
++
++GTEXT(z_prep_c)
++GTEXT(_isr_wrapper)
++
++#else /* _ASMLANGUAGE */
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++extern void *_vector_table[];
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* _ASMLANGUAGE */
++
++#endif /* _ARM9_VECTOR_TABLE__H_ */
+diff --git a/arch/arm/core/nmi_on_reset.S b/arch/arm/core/nmi_on_reset.S
+index dad959e3609..1099b36b7c8 100644
+--- a/arch/arm/core/nmi_on_reset.S
++++ b/arch/arm/core/nmi_on_reset.S
+@@ -23,5 +23,11 @@ _ASM_FILE_PROLOGUE
+ GTEXT(z_SysNmiOnReset)
+ 
+ SECTION_FUNC(TEXT, z_SysNmiOnReset)
++#if defined(CONFIG_ARMV5)
++    /* ARMv5 spells "wait for interrupt" as a CP15 operation. */
++    mov r0, #0
++    mcr p15, 0, r0, c7, c0, 4
++#else
+     wfi
++#endif
+     b z_SysNmiOnReset
+diff --git a/arch/arm/core/offsets/offsets_aarch32.c b/arch/arm/core/offsets/offsets_aarch32.c
+index f26d0a65cc7..cb82477873a 100644
+--- a/arch/arm/core/offsets/offsets_aarch32.c
++++ b/arch/arm/core/offsets/offsets_aarch32.c
+@@ -39,7 +39,8 @@ GEN_OFFSET_SYM(_thread_arch_t, swap_return_value);
+ GEN_OFFSET_SYM(_thread_arch_t, pac_keys);
+ #endif
+ 
+-#if defined(CONFIG_CPU_AARCH32_CORTEX_A) || defined(CONFIG_CPU_AARCH32_CORTEX_R)
++#if defined(CONFIG_CPU_AARCH32_CORTEX_A) || defined(CONFIG_CPU_AARCH32_CORTEX_R) ||                \
++	defined(CONFIG_CPU_AARCH32_ARM9)
+ GEN_OFFSET_SYM(_thread_arch_t, exception_depth);
+ GEN_OFFSET_SYM(_cpu_arch_t, exc_depth);
+ #if defined(CONFIG_ARM_TRACK_ACTIVE_IRQ)
+diff --git a/arch/arm/include/arm9/stack.h b/arch/arm/include/arm9/stack.h
+new file mode 100644
+index 00000000000..ed3406ab362
+--- /dev/null
++++ b/arch/arm/include/arm9/stack.h
+@@ -0,0 +1,38 @@
++/*
++ * Copyright (c) 2026 Takayuki Goto
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++/**
++ * @file
++ * @brief Stack helpers for ARMv5 (ARM9/XScale) cores
++ */
++
++#ifndef ZEPHYR_ARCH_ARM_INCLUDE_ARM9_STACK_H_
++#define ZEPHYR_ARCH_ARM_INCLUDE_ARM9_STACK_H_
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#ifndef _ASMLANGUAGE
++
++#include <zephyr/types.h>
++
++extern uint8_t z_arm_fiq_stack[];
++extern uint8_t z_arm_irq_stack[];
++extern uint8_t z_arm_abort_stack[];
++extern uint8_t z_arm_undef_stack[];
++extern uint8_t z_arm_svc_stack[];
++extern uint8_t z_arm_sys_stack[];
++
++extern void z_arm_init_stacks(void);
++
++#endif /* _ASMLANGUAGE */
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* ZEPHYR_ARCH_ARM_INCLUDE_ARM9_STACK_H_ */
+diff --git a/arch/arm/include/kernel_arch_data.h b/arch/arm/include/kernel_arch_data.h
+index 9b4ca04f66c..15bce7c8007 100644
+--- a/arch/arm/include/kernel_arch_data.h
++++ b/arch/arm/include/kernel_arch_data.h
+@@ -30,6 +30,9 @@
+ #elif defined(CONFIG_CPU_AARCH32_CORTEX_R) || defined(CONFIG_CPU_AARCH32_CORTEX_A)
+ #include <cortex_a_r/stack.h>
+ #include <cortex_a_r/exception.h>
++#elif defined(CONFIG_CPU_AARCH32_ARM9)
++#include <arm9/stack.h>
++#include <cortex_a_r/exception.h>
+ #endif
+ 
+ #ifndef _ASMLANGUAGE
+diff --git a/arch/arm/include/offsets_short_arch.h b/arch/arm/include/offsets_short_arch.h
+index c3975b58d3d..648adda7d2f 100644
+--- a/arch/arm/include/offsets_short_arch.h
++++ b/arch/arm/include/offsets_short_arch.h
+@@ -24,7 +24,8 @@
+ #define _thread_offset_to_preempt_float \
+ 	(___thread_t_arch_OFFSET + ___thread_arch_t_preempt_float_OFFSET)
+ 
+-#if defined(CONFIG_CPU_AARCH32_CORTEX_A) || defined(CONFIG_CPU_AARCH32_CORTEX_R)
++#if defined(CONFIG_CPU_AARCH32_CORTEX_A) || defined(CONFIG_CPU_AARCH32_CORTEX_R) ||                \
++	defined(CONFIG_CPU_AARCH32_ARM9)
+ #define _thread_offset_to_exception_depth \
+ 	(___thread_t_arch_OFFSET + ___thread_arch_t_exception_depth_OFFSET)
+ 
+diff --git a/include/zephyr/arch/arm/arch.h b/include/zephyr/arch/arm/arch.h
+index 85a6375727d..e31f7ebd1bf 100644
+--- a/include/zephyr/arch/arm/arch.h
++++ b/include/zephyr/arch/arm/arch.h
+@@ -38,6 +38,10 @@
+ #include <zephyr/arch/arm/cortex_m/cpu.h>
+ #include <zephyr/arch/arm/cortex_m/memory_map.h>
+ #include <zephyr/arch/common/sys_io.h>
++#elif defined(CONFIG_CPU_AARCH32_ARM9)
++#include <zephyr/arch/arm/arm9/cpu.h>
++#include <zephyr/arch/arm/arm9/lib_helpers.h>
++#include <zephyr/arch/arm/cortex_a_r/sys_io.h>
+ #elif defined(CONFIG_CPU_AARCH32_CORTEX_R) || defined(CONFIG_CPU_AARCH32_CORTEX_A)
+ #include <zephyr/arch/arm/cortex_a_r/cpu.h>
+ #include <zephyr/arch/arm/cortex_a_r/sys_io.h>
+diff --git a/include/zephyr/arch/arm/arm9/cpu.h b/include/zephyr/arch/arm/arm9/cpu.h
+new file mode 100644
+index 00000000000..c0b09026dde
+--- /dev/null
++++ b/include/zephyr/arch/arm/arm9/cpu.h
+@@ -0,0 +1,84 @@
++/*
++ * Copyright (c) 2026 Takayuki Goto
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++/**
++ * @file
++ * @brief ARMv5 (ARM9 / XScale) CPU definitions
++ */
++
++#ifndef ZEPHYR_INCLUDE_ARCH_ARM_ARM9_CPU_H_
++#define ZEPHYR_INCLUDE_ARCH_ARM_ARM9_CPU_H_
++
++/* AArch32 processor modes */
++#define MODE_USR  0x10
++#define MODE_FIQ  0x11
++#define MODE_IRQ  0x12
++#define MODE_SVC  0x13
++#define MODE_ABT  0x17
++#define MODE_UND  0x1b
++#define MODE_SYS  0x1f
++#define MODE_MASK 0x1f
++
++/* CPSR bits */
++#define E_BIT (1 << 9) /**< endianness (ARMv6+, RAZ here) */
++#define A_BIT (1 << 8) /**< imprecise abort mask */
++#define I_BIT (1 << 7) /**< IRQ mask */
++#define F_BIT (1 << 6) /**< FIQ mask */
++#define T_BIT (1 << 5) /**< Thumb state */
++
++#define CPSR_M_Msk MODE_MASK
++#define CPSR_M_USR MODE_USR
++
++/*
++ * System Control Register, CP15 c1 c0 0, ARMv5 layout.
++ *
++ * Note that ARMv5 still has the separate write buffer enable (W) and the
++ * ROM/system protection bits that ARMv7 dropped.
++ */
++#define SCTLR_M_BIT  (1 << 0)  /**< MMU enable */
++#define SCTLR_A_BIT  (1 << 1)  /**< strict alignment checking */
++#define SCTLR_C_BIT  (1 << 2)  /**< data cache enable */
++#define SCTLR_W_BIT  (1 << 3)  /**< write buffer enable */
++#define SCTLR_B_BIT  (1 << 7)  /**< big endian */
++#define SCTLR_S_BIT  (1 << 8)  /**< system protection */
++#define SCTLR_R_BIT  (1 << 9)  /**< ROM protection */
++#define SCTLR_Z_BIT  (1 << 11) /**< branch prediction enable */
++#define SCTLR_I_BIT  (1 << 12) /**< instruction cache enable */
++#define SCTLR_V_BIT  (1 << 13) /**< high exception vectors */
++#define SCTLR_RR_BIT (1 << 14) /**< round robin cache replacement */
++
++#define HIVECS SCTLR_V_BIT
++
++/* Base address the core fetches its exception vectors from */
++#define VECTOR_BASE_LOW  0x00000000U
++#define VECTOR_BASE_HIGH 0xFFFF0000U
++
++/* Size of the position independent vector block: 8 branches + 8 addresses */
++#define VECTOR_TABLE_SIZE 64
++
++/*
++ * Fault Status Register (CP15 c5) encoding shared by the data and the
++ * prefetch abort handlers.
++ */
++#define FSR_STATUS_MASK  0x0f
++#define FSR_DOMAIN_SHIFT 4
++#define FSR_DOMAIN_MASK  0x0f
++
++#define FSR_ALIGNMENT                0x01
++#define FSR_EXT_ABORT_TT_L1          0x0c
++#define FSR_EXT_ABORT_TT_L2          0x0e
++#define FSR_TRANSLATION_SECTION      0x05
++#define FSR_TRANSLATION_PAGE         0x07
++#define FSR_DOMAIN_SECTION           0x09
++#define FSR_DOMAIN_PAGE              0x0b
++#define FSR_PERMISSION_SECTION       0x0d
++#define FSR_PERMISSION_PAGE          0x0f
++#define FSR_EXT_ABORT_LINEFETCH_S    0x04
++#define FSR_EXT_ABORT_LINEFETCH_P    0x06
++#define FSR_EXT_ABORT_NONLINEFETCH_S 0x08
++#define FSR_EXT_ABORT_NONLINEFETCH_P 0x0a
++
++#endif /* ZEPHYR_INCLUDE_ARCH_ARM_ARM9_CPU_H_ */
+diff --git a/include/zephyr/arch/arm/arm9/lib_helpers.h b/include/zephyr/arch/arm/arm9/lib_helpers.h
+new file mode 100644
+index 00000000000..746de87b761
+--- /dev/null
++++ b/include/zephyr/arch/arm/arm9/lib_helpers.h
+@@ -0,0 +1,179 @@
++/*
++ * Copyright (c) 2026 Takayuki Goto
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++/**
++ * @file
++ * @brief CP15 accessors and CMSIS-style intrinsics for ARMv5 cores
++ *
++ * ARMv5 predates CMSIS-Core(A/R), so the handful of intrinsics the common
++ * Zephyr ARM code expects (__DSB(), __WFI(), __enable_irq(), ...) are provided
++ * here in terms of the ARMv5 CP15 operations.
++ */
++
++#ifndef ZEPHYR_INCLUDE_ARCH_ARM_ARM9_LIB_HELPERS_H_
++#define ZEPHYR_INCLUDE_ARCH_ARM_ARM9_LIB_HELPERS_H_
++
++#ifndef _ASMLANGUAGE
++
++#include <zephyr/types.h>
++#include <zephyr/toolchain.h>
++#include <zephyr/arch/arm/arm9/cpu.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#define MRC15(crn, op1, crm, op2)                                                                  \
++	({                                                                                         \
++		uint32_t _val;                                                                     \
++		__asm__ volatile("mrc p15, " #op1 ", %0, " #crn ", " #crm ", " #op2                \
++				 : "=r"(_val)                                                      \
++				 : /* no inputs */                                                 \
++				 : "memory");                                                      \
++		_val;                                                                              \
++	})
++
++#define MCR15(crn, op1, crm, op2, val)                                                             \
++	__asm__ volatile("mcr p15, " #op1 ", %0, " #crn ", " #crm ", " #op2                        \
++			 : /* no outputs */                                                        \
++			 : "r"(val)                                                                \
++			 : "memory")
++
++/* System Control Register */
++static ALWAYS_INLINE uint32_t __get_SCTLR(void)
++{
++	return MRC15(c1, 0, c0, 0);
++}
++
++static ALWAYS_INLINE void __set_SCTLR(uint32_t val)
++{
++	MCR15(c1, 0, c0, 0, val);
++}
++
++/* Translation Table Base Register */
++static ALWAYS_INLINE void __set_TTBR0(uint32_t val)
++{
++	MCR15(c2, 0, c0, 0, val);
++}
++
++/* Domain Access Control Register */
++static ALWAYS_INLINE void __set_DACR(uint32_t val)
++{
++	MCR15(c3, 0, c0, 0, val);
++}
++
++/* Data / Instruction Fault Status and Address registers */
++static ALWAYS_INLINE uint32_t __get_DFSR(void)
++{
++	return MRC15(c5, 0, c0, 0);
++}
++
++static ALWAYS_INLINE uint32_t __get_IFSR(void)
++{
++	return MRC15(c5, 0, c0, 1);
++}
++
++static ALWAYS_INLINE uint32_t __get_DFAR(void)
++{
++	return MRC15(c6, 0, c0, 0);
++}
++
++/*
++ * ARMv5 has no IFAR; the faulting instruction address is the return address
++ * recorded in the exception stack frame.
++ */
++
++static ALWAYS_INLINE uint32_t __get_MIDR(void)
++{
++	return MRC15(c0, 0, c0, 0);
++}
++
++static ALWAYS_INLINE uint32_t __get_CPSR(void)
++{
++	uint32_t val;
++
++	__asm__ volatile("mrs %0, cpsr" : "=r"(val)::"memory");
++	return val;
++}
++
++/*
++ * Barriers.
++ *
++ * ARMv5 has neither DMB/DSB/ISB instructions nor a weakly ordered memory
++ * model that would need them: "drain write buffer" is the strongest ordering
++ * operation available and is what the architecture reference manual
++ * prescribes before relying on a completed write.
++ */
++static ALWAYS_INLINE void __DSB(void)
++{
++	MCR15(c7, 0, c10, 4, 0);
++}
++
++static ALWAYS_INLINE void __DMB(void)
++{
++	MCR15(c7, 0, c10, 4, 0);
++}
++
++static ALWAYS_INLINE void __ISB(void)
++{
++	MCR15(c7, 0, c10, 4, 0);
++	/* Flush the prefetch buffer by forcing a pipeline refill. */
++	__asm__ volatile("mov r0, r0\n\t"
++			 "mov r0, r0\n\t"
++			 "mov r0, r0"
++			 : /* no outputs */
++			 : /* no inputs */
++			 : "memory");
++}
++
++static ALWAYS_INLINE void __NOP(void)
++{
++	__asm__ volatile("mov r0, r0" ::: "memory");
++}
++
++/* Wait for interrupt: CP15 c7 c0 4. */
++static ALWAYS_INLINE void __WFI(void)
++{
++	MCR15(c7, 0, c0, 4, 0);
++}
++
++/* ARMv5 has no WFE; the closest equivalent is WFI. */
++static ALWAYS_INLINE void __WFE(void)
++{
++	__WFI();
++}
++
++static ALWAYS_INLINE void __enable_irq(void)
++{
++	uint32_t cpsr;
++
++	__asm__ volatile("mrs %0, cpsr\n\t"
++			 "bic %0, %0, %1\n\t"
++			 "msr cpsr_c, %0"
++			 : "=&r"(cpsr)
++			 : "i"(I_BIT)
++			 : "memory", "cc");
++}
++
++static ALWAYS_INLINE void __disable_irq(void)
++{
++	uint32_t cpsr;
++
++	__asm__ volatile("mrs %0, cpsr\n\t"
++			 "orr %0, %0, %1\n\t"
++			 "msr cpsr_c, %0"
++			 : "=&r"(cpsr)
++			 : "i"(I_BIT)
++			 : "memory", "cc");
++}
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* _ASMLANGUAGE */
++
++#endif /* ZEPHYR_INCLUDE_ARCH_ARM_ARM9_LIB_HELPERS_H_ */
+diff --git a/include/zephyr/arch/arm/asm_inline_gcc.h b/include/zephyr/arch/arm/asm_inline_gcc.h
+index b415a3a72eb..337db9b8097 100644
+--- a/include/zephyr/arch/arm/asm_inline_gcc.h
++++ b/include/zephyr/arch/arm/asm_inline_gcc.h
+@@ -25,6 +25,9 @@
+ 
+ #if defined(CONFIG_CPU_AARCH32_CORTEX_R) || defined(CONFIG_CPU_AARCH32_CORTEX_A)
+ #include <zephyr/arch/arm/cortex_a_r/cpu.h>
++#elif defined(CONFIG_CPU_AARCH32_ARM9)
++#include <zephyr/arch/arm/arm9/cpu.h>
++#include <zephyr/arch/arm/arm9/lib_helpers.h>
+ #endif
+ 
+ #ifdef __cplusplus
+@@ -75,6 +78,17 @@ static ALWAYS_INLINE unsigned int arch_irq_lock(void)
+ 		: "=r" (key)
+ 		:
+ 		: "memory", "cc");
++#elif defined(CONFIG_ARMV5)
++	/* ARMv5 has no CPS: read-modify-write CPSR instead. */
++	unsigned int tmp;
++
++	__asm__ volatile("mrs %0, cpsr;"
++			 "orr %1, %0, %2;"
++			 "msr cpsr_c, %1;"
++			 "and %0, %0, %2;"
++			 : "=&r"(key), "=&r"(tmp)
++			 : "i"(I_BIT)
++			 : "memory", "cc");
+ #else
+ #error Unknown ARM architecture
+ #endif /* CONFIG_ARMV6_M_ARMV8_M_BASELINE */
+@@ -104,7 +118,7 @@ static ALWAYS_INLINE void arch_irq_unlock(unsigned int key)
+ #elif defined(CONFIG_ARMV7_M_ARMV8_M_MAINLINE)
+ 	__set_BASEPRI(key);
+ #elif defined(CONFIG_ARMV7_R) || defined(CONFIG_AARCH32_ARMV8_R) ||                                \
+-	defined(CONFIG_ARM_A_PROFILE_AARCH32)
++	defined(CONFIG_ARM_A_PROFILE_AARCH32) || defined(CONFIG_ARMV5)
+ 	if (key != 0U) {
+ 		return;
+ 	}
+@@ -128,7 +142,7 @@ static ALWAYS_INLINE bool arch_cpu_irqs_are_enabled(void)
+ #elif defined(CONFIG_ARMV7_M_ARMV8_M_MAINLINE)
+ 	return __get_BASEPRI() == 0U;
+ #elif defined(CONFIG_ARMV7_R) || defined(CONFIG_AARCH32_ARMV8_R) ||                                \
+-	defined(CONFIG_ARM_A_PROFILE_AARCH32)
++	defined(CONFIG_ARM_A_PROFILE_AARCH32) || defined(CONFIG_ARMV5)
+ 	unsigned int cpsr;
+ 
+ 	__asm__ volatile("mrs %0, cpsr" : "=r" (cpsr));
+diff --git a/include/zephyr/arch/arm/error.h b/include/zephyr/arch/arm/error.h
+index fb7d08517d7..a3433469872 100644
+--- a/include/zephyr/arch/arm/error.h
++++ b/include/zephyr/arch/arm/error.h
+@@ -66,6 +66,24 @@ do { \
+ 		: "r" (r0), [id] "i" (_SVC_CALL_RUNTIME_EXCEPT) \
+ 		: "memory"); \
+ } while (false)
++#elif defined(CONFIG_ARMV5)
++/*
++ * Same idea as the Cortex-A/R variant above, but ARMv5 has no CPS, so the
++ * IRQ mask has to be cleared with a read-modify-write of CPSR. Threads and
++ * ISRs run in system mode, so the svc only clobbers the banked lr_svc and
++ * lr does not need saving; this also leaves sp as the unwinder expects it.
++ */
++#define ARCH_EXCEPT(reason_p)                                                                      \
++	do {                                                                                       \
++		register uint32_t r0 __asm__("r0") = reason_p;                                     \
++		__asm__ volatile("mrs r1, cpsr\n\t"                                                \
++				 "bic r1, r1, #0x80\n\t"                                           \
++				 "msr cpsr_c, r1\n\t"                                              \
++				 "svc %[id]\n\t"                                                   \
++				 :                                                                 \
++				 : "r"(r0), [id] "i"(_SVC_CALL_RUNTIME_EXCEPT)                     \
++				 : "r1", "memory");                                                \
++	} while (false)
+ #else
+ #error Unknown ARM architecture
+ #endif /* CONFIG_ARMV6_M_ARMV8_M_BASELINE */
+diff --git a/include/zephyr/arch/arm/exception.h b/include/zephyr/arch/arm/exception.h
+index cc20225e483..198c5e23959 100644
+--- a/include/zephyr/arch/arm/exception.h
++++ b/include/zephyr/arch/arm/exception.h
+@@ -17,7 +17,8 @@
+ 
+ #if defined(CONFIG_CPU_CORTEX_M)
+ #include <zephyr/arch/arm/cortex_m/exception.h>
+-#elif defined(CONFIG_CPU_AARCH32_CORTEX_A) || defined(CONFIG_CPU_AARCH32_CORTEX_R)
++#elif defined(CONFIG_CPU_AARCH32_CORTEX_A) || defined(CONFIG_CPU_AARCH32_CORTEX_R) ||              \
++	defined(CONFIG_CPU_AARCH32_ARM9)
+ #include <zephyr/arch/arm/cortex_a_r/exception.h>
+ #else
+ #error Unknown ARM architecture
+diff --git a/include/zephyr/arch/arm/structs.h b/include/zephyr/arch/arm/structs.h
+index 7a9d41a0c52..3b1f060d43d 100644
+--- a/include/zephyr/arch/arm/structs.h
++++ b/include/zephyr/arch/arm/structs.h
+@@ -8,7 +8,8 @@
+ 
+ #include <zephyr/types.h>
+ 
+-#if defined(CONFIG_CPU_AARCH32_CORTEX_A) || defined(CONFIG_CPU_AARCH32_CORTEX_R)
++#if defined(CONFIG_CPU_AARCH32_CORTEX_A) || defined(CONFIG_CPU_AARCH32_CORTEX_R) ||                \
++	defined(CONFIG_CPU_AARCH32_ARM9)
+ /* Per CPU architecture specifics */
+ struct _cpu_arch {
+ 	int8_t exc_depth;
+diff --git a/include/zephyr/arch/arm/thread.h b/include/zephyr/arch/arm/thread.h
+index 110bccc1946..dd7e1d2538e 100644
+--- a/include/zephyr/arch/arm/thread.h
++++ b/include/zephyr/arch/arm/thread.h
+@@ -103,7 +103,8 @@ struct _thread_arch {
+ 	struct _preempt_float  preempt_float;
+ #endif
+ 
+-#if defined(CONFIG_CPU_AARCH32_CORTEX_A) || defined(CONFIG_CPU_AARCH32_CORTEX_R)
++#if defined(CONFIG_CPU_AARCH32_CORTEX_A) || defined(CONFIG_CPU_AARCH32_CORTEX_R) ||                \
++	defined(CONFIG_CPU_AARCH32_ARM9)
+ 	int8_t exception_depth;
+ #endif
+ 
+-- 
+2.25.1
+

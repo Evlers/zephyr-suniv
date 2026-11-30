@@ -1,0 +1,41 @@
+# Copyright (c) 2026 Evlers
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Allwinner suniv PIO GPIO bank.
+
+  Each node describes one 32-pin PIO bank. The bank register block is the
+  first reg entry; the second entry points at the common PIO block used for
+  the bank interrupt registers. PA/PB/PC have no interrupt bank on suniv, so
+  their nodes omit 'interrupts'.
+
+compatible: "allwinner,suniv-gpio"
+
+include: [gpio-controller.yaml, base.yaml]
+
+properties:
+  reg:
+    required: true
+
+  reg-names:
+    required: true
+
+  clocks:
+    required: true
+    description: Bus clock gate for the PIO block.
+
+  interrupts:
+    description: Bank interrupt, present only for PD/PE/PF.
+
+  allwinner,bank:
+    required: true
+    type: int
+    description: |
+      PIO bank number: PA = 0, PB = 1, PC = 2, PD = 3, PE = 4, PF = 5.
+
+  "#gpio-cells":
+    const: 2
+
+gpio-cells:
+  - pin
+  - flags

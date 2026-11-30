@@ -1,0 +1,23 @@
+# Allwinner suniv variants: ARM926EJ-S, ARMv5TEJ.
+config SOC_F1C100S
+	bool "Allwinner F1C100s"
+	select ARM
+	select CPU_ARM926EJ_S
+	select ARM_CUSTOM_INTERRUPT_CONTROLLER
+	select SOC_SERIES_SUNIV
+	select SOC_FAMILY_ALLWINNER
+
+config SOC_F1C200S
+	bool "Allwinner F1C200s"
+	select ARM
+	select CPU_ARM926EJ_S
+	select ARM_CUSTOM_INTERRUPT_CONTROLLER
+	select SOC_SERIES_SUNIV
+	select SOC_FAMILY_ALLWINNER
+
+config SOC
+	default "f1c100s" if SOC_F1C100S
+	default "f1c200s" if SOC_F1C200S
+
+config SOC_SERIES
+	default "suniv" if SOC_SERIES_SUNIV

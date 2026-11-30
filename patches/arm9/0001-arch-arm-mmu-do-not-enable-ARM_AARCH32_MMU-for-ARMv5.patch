@@ -1,0 +1,41 @@
+From 2cdfd3bda76e1989089dbdaa4e434468c53d0dc6 Mon Sep 17 00:00:00 2001
+From: Takayuki Goto <tkg.develop@gmail.com>
+Date: Sun, 8 Nov 2026 22:04:42 +0900
+Subject: [PATCH 1/4] arch: arm: mmu: do not enable ARM_AARCH32_MMU for ARMv5
+
+ARM_AARCH32_MMU_TYPE is not optional and defaults to
+ARM_AARCH32_MMU_VMSA_V5 on ARM9 cores, so its select turned on
+ARM_AARCH32_MMU for every ARM9 SoC. arm_mmu.c implements only the ARMv7
+short descriptor format, which an ARMv5 MMU cannot walk.
+
+Drop the select from the ARMv5 entry. The ARMv7 entry keeps it, so
+Cortex-A SoCs still get the MMU without asking for it.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Takayuki Goto <tkg.develop@gmail.com>
+(cherry picked from commit 0f8b2d47273254482e2f051d9533aee59e373e7c)
+---
+ arch/arm/core/mmu/Kconfig | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm/core/mmu/Kconfig b/arch/arm/core/mmu/Kconfig
+index 5098930225f..d3855ae3a24 100644
+--- a/arch/arm/core/mmu/Kconfig
++++ b/arch/arm/core/mmu/Kconfig
+@@ -23,10 +23,12 @@ choice ARM_AARCH32_MMU_TYPE
+ 
+ config ARM_AARCH32_MMU_VMSA_V5
+ 	bool "ARMv5 MMU Support"
+-	select ARM_AARCH32_MMU
+ 	help
+ 	  The current CPU has an ARMv5 Memory Management Unit.
+ 
++	  arm_mmu.c only implements the ARMv7 short descriptor format, so
++	  this does not turn on ARM_AARCH32_MMU.
++
+ config ARM_AARCH32_MMU_VMSA_V7
+ 	bool "ARMv7 Cortex-A MMU Support"
+ 	select ARM_AARCH32_MMU
+-- 
+2.25.1
+

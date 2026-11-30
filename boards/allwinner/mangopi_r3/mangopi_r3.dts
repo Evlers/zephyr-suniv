@@ -1,0 +1,83 @@
+/dts-v1/;
+
+#include <allwinner/suniv/f1c200s.dtsi>
+#include <zephyr/dt-bindings/pinctrl/allwinner-pinctrl.h>
+
+/ {
+	model = "MangoPi R3 (Allwinner F1C200s)";
+	compatible = "allwinner,mangopi-r3", "allwinner,suniv-f1c200s";
+
+	chosen {
+		zephyr,console = &uart1;
+		zephyr,shell-uart = &uart1;
+		zephyr,sram = &dram;
+		zephyr,flash-controller = &flash0;
+	};
+};
+
+&pio {
+	/* UART1 console on PA2 (RX) / PA3 (TX), mux function 5. */
+	uart1_pins: uart1-pins {
+		uart1_rx {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PA, 2, 5)>;
+			bias-pull-up;
+		};
+		uart1_tx {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PA, 3, 5)>;
+		};
+	};
+
+	/* SPI0 on PC0/PC1/PC2/PC3, mux function 2. */
+	spi0_pins: spi0-pins {
+		spi0_data {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PC, 0, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PC, 3, 2)>;
+			bias-disable;
+			allwinner,drive-level = <2>;
+		};
+		spi0_miso {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PC, 2, 2)>;
+			bias-pull-up;
+			allwinner,drive-level = <2>;
+		};
+		spi0_cs {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PC, 1, 2)>;
+			bias-pull-up;
+			allwinner,drive-level = <2>;
+		};
+	};
+};
+
+&uart1 {
+	pinctrl-0 = <&uart1_pins>;
+	pinctrl-names = "default";
+};
+
+&spi0 {
+	status = "okay";
+	pinctrl-0 = <&spi0_pins>;
+	pinctrl-names = "default";
+
+	/* 16 MiB SPI NOR; SFDP runtime discovery reads the real geometry. */
+	flash0: flash@0 {
+		compatible = "jedec,spi-nor";
+		reg = <0>;
+		spi-max-frequency = <50000000>;
+		status = "okay";
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			/*
+			 * 0x0-0xfffff is deliberately left blank: the BROM has
+			 * no boot image there, so a reset falls back to FEL.
+			 */
+			storage_partition: partition@100000 {
+				label = "storage";
+				reg = <0x100000 0xf00000>;
+			};
+		};
+	};
+};

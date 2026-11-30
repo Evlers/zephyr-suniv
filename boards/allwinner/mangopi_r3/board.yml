@@ -1,0 +1,6 @@
+board:
+  name: mangopi_r3
+  full_name: MangoPi R3 (Allwinner F1C200s)
+  vendor: allwinner
+  socs:
+  - name: f1c200s

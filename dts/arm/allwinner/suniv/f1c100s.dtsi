@@ -1,0 +1,238 @@
+/*
+ * Allwinner suniv F1C100s SoC devicetree (shared by F1C200s).
+ *
+ * The minimal port only describes what the first milestone uses:
+ *   - ARM926EJ-S CPU
+ *   - suniv INTC
+ *   - timer0 (24 MHz / 2)
+ *   - UART1 (Allwinner 16550-compatible, 32-bit register spacing)
+ *   - 32 KiB SRAM at 0x00000000 (low vectors / exception stacks)
+ *   - DRAM at 0x80000000 (F1C100s: 32 MiB; F1C200s overrides to 64 MiB)
+ */
+
+#include <mem.h>
+#include <zephyr/dt-bindings/clock/suniv-ccu.h>
+#include <zephyr/dt-bindings/pinctrl/allwinner-pinctrl.h>
+
+/ {
+	compatible = "allwinner,suniv-f1c100s";
+	#address-cells = <1>;
+	#size-cells = <1>;
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,arm926ej-s";
+			reg = <0>;
+			i-cache-line-size = <32>;
+			d-cache-line-size = <32>;
+		};
+	};
+
+	soc {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		compatible = "simple-bus";
+		ranges;
+
+		intc: interrupt-controller@1c20400 {
+			compatible = "allwinner,suniv-intc";
+			reg = <0x01c20400 0x400>;
+			interrupt-controller;
+			#interrupt-cells = <2>;
+			status = "okay";
+		};
+
+		ccu: ccu@1c20000 {
+			compatible = "allwinner,suniv-ccu";
+			reg = <0x01c20000 0x400>;
+			ccu-bases = <0x01c20000>;
+
+			cctl: clock-controller {
+				compatible = "allwinner,suniv-cctl";
+				#clock-cells = <1>;
+				status = "okay";
+			};
+
+			rctl: reset-controller {
+				compatible = "allwinner,suniv-rctl";
+				#reset-cells = <1>;
+				status = "okay";
+			};
+		};
+
+		dma: dma-controller@1c02000 {
+			compatible = "allwinner,suniv-dma";
+			reg = <0x01c02000 0x400>;
+			interrupts = <18 0>;
+			interrupt-parent = <&intc>;
+			clocks = <&cctl CLK_BUS_DMA>;
+			resets = <&rctl RST_BUS_DMA>;
+			dma-channels = <8>;
+			dma-requests = <32>;
+			#dma-cells = <1>;
+			status = "okay";
+		};
+
+		pio: pinctrl@1c20800 {
+			compatible = "allwinner,suniv-pinctrl";
+			reg = <0x01c20800 0x400>;
+			clocks = <&cctl CLK_BUS_PIO>;
+			allwinner,pio-hw-type = <ALLWINNER_PIO_HW_TYPE_SUNIV>;
+			status = "okay";
+		};
+
+		gpio-banks {
+			compatible = "simple-bus";
+			#address-cells = <1>;
+			#size-cells = <1>;
+			ranges;
+
+			gpioa: gpio@1c20800 {
+				compatible = "allwinner,suniv-gpio";
+				reg = <0x01c20800 0x24>, <0x01c20800 0x400>;
+				reg-names = "reg_base", "pio_base";
+				clocks = <&cctl CLK_BUS_PIO>;
+				gpio-controller;
+				#gpio-cells = <2>;
+				ngpios = <32>;
+				allwinner,bank = <0>;
+				status = "okay";
+			};
+
+			gpiob: gpio@1c20824 {
+				compatible = "allwinner,suniv-gpio";
+				reg = <0x01c20824 0x24>, <0x01c20800 0x400>;
+				reg-names = "reg_base", "pio_base";
+				clocks = <&cctl CLK_BUS_PIO>;
+				gpio-controller;
+				#gpio-cells = <2>;
+				ngpios = <32>;
+				allwinner,bank = <1>;
+				status = "okay";
+			};
+
+			gpioc: gpio@1c20848 {
+				compatible = "allwinner,suniv-gpio";
+				reg = <0x01c20848 0x24>, <0x01c20800 0x400>;
+				reg-names = "reg_base", "pio_base";
+				clocks = <&cctl CLK_BUS_PIO>;
+				gpio-controller;
+				#gpio-cells = <2>;
+				ngpios = <32>;
+				allwinner,bank = <2>;
+				status = "okay";
+			};
+
+			gpiod: gpio@1c2086c {
+				compatible = "allwinner,suniv-gpio";
+				reg = <0x01c2086c 0x24>, <0x01c20800 0x400>;
+				reg-names = "reg_base", "pio_base";
+				clocks = <&cctl CLK_BUS_PIO>;
+				gpio-controller;
+				#gpio-cells = <2>;
+				ngpios = <32>;
+				allwinner,bank = <3>;
+				interrupts = <38 0>;
+				interrupt-parent = <&intc>;
+				status = "okay";
+			};
+
+			gpioe: gpio@1c20890 {
+				compatible = "allwinner,suniv-gpio";
+				reg = <0x01c20890 0x24>, <0x01c20800 0x400>;
+				reg-names = "reg_base", "pio_base";
+				clocks = <&cctl CLK_BUS_PIO>;
+				gpio-controller;
+				#gpio-cells = <2>;
+				ngpios = <32>;
+				allwinner,bank = <4>;
+				interrupts = <39 0>;
+				interrupt-parent = <&intc>;
+				status = "okay";
+			};
+
+			gpiof: gpio@1c208b4 {
+				compatible = "allwinner,suniv-gpio";
+				reg = <0x01c208b4 0x24>, <0x01c20800 0x400>;
+				reg-names = "reg_base", "pio_base";
+				clocks = <&cctl CLK_BUS_PIO>;
+				gpio-controller;
+				#gpio-cells = <2>;
+				ngpios = <32>;
+				allwinner,bank = <5>;
+				interrupts = <40 0>;
+				interrupt-parent = <&intc>;
+				status = "okay";
+			};
+		};
+
+		timer0: timer@1c20c00 {
+			compatible = "allwinner,suniv-timer";
+			reg = <0x01c20c00 0x400>;
+			interrupts = <13 0>;
+			interrupt-parent = <&intc>;
+			clock-frequency = <24000000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "okay";
+
+			timer1: channel@1 {
+				compatible = "allwinner,suniv-timer-channel";
+				reg = <1>;
+				interrupts = <14 0>;
+				interrupt-parent = <&intc>;
+				allwinner,read-only;
+				status = "okay";
+			};
+
+			timer2: channel@2 {
+				compatible = "allwinner,suniv-timer-channel";
+				reg = <2>;
+				interrupts = <15 0>;
+				interrupt-parent = <&intc>;
+				status = "okay";
+			};
+		};
+
+		spi0: spi@1c05000 {
+			compatible = "allwinner,suniv-spi";
+			reg = <0x01c05000 0x1000>;
+			clocks = <&cctl CLK_BUS_SPI0>;
+			resets = <&rctl RST_BUS_SPI0>;
+			dmas = <&dma 0>, <&dma 1>;
+			dma-names = "rx", "tx";
+			dma-slot = <4>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		uart1: serial@1c25400 {
+			compatible = "ns16550";
+			reg = <0x01c25400 0x400>;
+			reg-shift = <2>;
+			clocks = <&cctl CLK_BUS_UART1>;
+			resets = <&rctl RST_BUS_UART1>;
+			current-speed = <115200>;
+			interrupts = <2 0>;
+			interrupt-parent = <&intc>;
+			status = "okay";
+		};
+
+	};
+
+	sram: sram@0 {
+		compatible = "mmio-sram";
+		reg = <0x00000000 0x8000>;
+		status = "okay";
+	};
+
+	dram: memory@80000000 {
+		device_type = "memory";
+		reg = <0x80000000 0x02000000>;
+	};
+};

@@ -1,0 +1,16 @@
+/*
+ * Allwinner suniv F1C200s SoC devicetree.
+ *
+ * F1C200s is the F1C100s peripheral set with 64 MiB of DRAM. Keep all common
+ * nodes in f1c100s.dtsi and only describe the differences here.
+ */
+
+#include "f1c100s.dtsi"
+
+/ {
+	compatible = "allwinner,suniv-f1c200s";
+};
+
+&dram {
+	reg = <0x80000000 0x04000000>;
+};

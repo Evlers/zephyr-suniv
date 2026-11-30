@@ -1,0 +1,82 @@
+# Copyright (c) 2026 Evlers
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Allwinner suniv PIO pin controller.
+
+  Device pin configuration is placed in child nodes of this node. Each
+  child node is a pin group that contains group child nodes with a
+  'pinmux' array property where every element encodes a pin number and
+  its muxsel function:
+
+    pinmux = <ALLWINNER_PINMUX(port, pin, muxsel) ...>
+
+  See include/zephyr/dt-bindings/pinctrl/allwinner-pinctrl.h for the
+  macros. Optional 'bias-pull-up', 'bias-pull-down' and 'bias-disable'
+  properties on a group configure the pin pull resistor.
+
+  The 'allwinner,pio-hw-type' property selects the PIO register layout
+  used by the driver.
+
+  Example:
+
+    #include <zephyr/dt-bindings/pinctrl/allwinner-pinctrl.h>
+
+    &pio {
+      uart1_pins: uart1_pins {
+        uart1_rx {
+          pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PA, 2, 5)>;
+          bias-pull-up;
+        };
+        uart1_tx {
+          pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PA, 3, 5)>;
+        };
+      };
+    };
+
+compatible: "allwinner,suniv-pinctrl"
+
+include: base.yaml
+
+properties:
+  reg:
+    required: true
+
+  clocks:
+    type: phandle-array
+    description: Bus clock gate for the PIO block.
+
+  allwinner,pio-hw-type:
+    required: true
+    type: int
+    const: 1
+    description: |
+      PIO hardware layout type. The suniv driver currently supports only
+      ALLWINNER_PIO_HW_TYPE_SUNIV (1).
+
+child-binding:
+  description: PIO pin group node.
+  child-binding:
+    description: Pin configuration node.
+    properties:
+      pinmux:
+        required: true
+        type: array
+        description: |
+          Pin functions, one cell per pin. Each cell encodes the pin number
+          and the muxsel function.
+      bias-pull-up:
+        type: boolean
+        description: Enable internal pull-up.
+      bias-pull-down:
+        type: boolean
+        description: Enable internal pull-down.
+      bias-disable:
+        type: boolean
+        description: Disable the internal pull resistor.
+      allwinner,drive-level:
+        type: int
+        enum: [0, 1, 2, 3]
+        description: |
+          Pad drive level (0..3), applied by the pinctrl driver when
+          present; the reset value is kept otherwise.

@@ -1,0 +1,5 @@
+series:
+- name: suniv
+  socs:
+  - name: f1c100s
+  - name: f1c200s

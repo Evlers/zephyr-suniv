@@ -1,0 +1,4 @@
+config SOC_SERIES_SUNIV
+	bool
+	help
+	  Allwinner suniv family (ARM926EJ-S).

@@ -1,0 +1,6 @@
+config SOC_FAMILY_ALLWINNER
+	bool
+	help
+	  Allwinner SoCs.
+
+rsource "suniv/Kconfig"

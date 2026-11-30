@@ -1,0 +1,44 @@
+# Copyright (c) 2026 Evlers
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Allwinner suniv DMA controller (NDMA + DDMA).
+
+  The controller provides four normal channels (0-3, NDMA) and four dedicated
+  channels (4-7, DDMA) for memory <-> peripheral transfers. The DMA cell is
+  the channel number; the peripheral request line is supplied by the
+  consumer's dma-slot property. NDMA and DDMA use different DRQ encodings.
+
+  There is no hardware linked-list engine. The driver executes the standard
+  Zephyr DMA block list in software and splits a block larger than the channel
+  limit (128 KiB for NDMA, 16 MiB for DDMA) into consecutive sub-blocks.
+
+compatible: "allwinner,suniv-dma"
+
+include: dma-controller.yaml
+
+properties:
+  reg:
+    required: true
+
+  clocks:
+    required: true
+    type: phandle-array
+
+  resets:
+    required: true
+    type: phandle-array
+
+  dma-channels:
+    required: true
+    type: int
+
+  dma-requests:
+    required: true
+    type: int
+
+  "#dma-cells":
+    const: 1
+
+dma-cells:
+  - channel

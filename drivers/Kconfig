@@ -1,0 +1,149 @@
+# Peripheral driver options for the Allwinner suniv platform.
+
+config GPIO_SUNIV
+	bool "Allwinner suniv PIO GPIO driver"
+	default y
+	depends on GPIO
+	depends on CLOCK_CONTROL
+	depends on DT_HAS_ALLWINNER_SUNIV_GPIO_ENABLED
+	help
+	  GPIO driver for the suniv PIO banks PA..PF. Each bank is a separate
+	  GPIO controller; PD/PE/PF also support the bank interrupt.
+
+config PINCTRL_SUNIV
+	bool "Allwinner suniv PIO pinmux driver"
+	default y
+	depends on DT_HAS_ALLWINNER_SUNIV_PINCTRL_ENABLED
+	select PINCTRL
+	help
+	  Pinmux driver for the suniv PIO block (F1C100s / F1C200s layout).
+
+config CLOCK_CONTROL_SUNIV
+	bool "Allwinner suniv CCU bus clock driver"
+	default y
+	depends on DT_HAS_ALLWINNER_SUNIV_CCTL_ENABLED
+	select CLOCK_CONTROL
+	help
+	  Bus clock gate and AHB/APB rate driver for the suniv CCU.
+
+config RESET_SUNIV
+	bool "Allwinner suniv CCU reset driver"
+	default y
+	depends on DT_HAS_ALLWINNER_SUNIV_RCTL_ENABLED
+	select RESET
+	help
+	  Reset line driver for the suniv CCU.
+
+config TIMER_SUNIV
+	bool "Allwinner suniv system timer"
+	default y
+	depends on SYS_CLOCK_EXISTS
+	depends on DT_HAS_ALLWINNER_SUNIV_TIMER_ENABLED
+	help
+	  Zephyr system clock driver using timer0 as the periodic tick and
+	  timer1 as the free-running cycle counter. Selected automatically
+	  when the devicetree provides an allwinner,suniv-timer node.
+
+config COUNTER_SUNIV
+	bool "Allwinner suniv timer channel counter"
+	default y
+	depends on COUNTER
+	depends on DT_HAS_ALLWINNER_SUNIV_TIMER_CHANNEL_ENABLED
+	help
+	  Counter API for the suniv timer channels. timer1 is exposed
+	  read-only as the system clocksource; timer2 supports free-running,
+	  periodic and one-shot modes with one alarm channel.
+
+config DMA_SUNIV
+	bool "Allwinner suniv NDMA + DDMA controller"
+	default y
+	depends on DMA
+	depends on DT_HAS_ALLWINNER_SUNIV_DMA_ENABLED
+	help
+	  DMA for memory <-> peripheral transfers: NDMA channels 0-3 and DDMA
+	  channels 4-7. The controller has no linked-list engine, so the driver
+	  executes the Zephyr DMA block list in software and splits oversized
+	  blocks at the channel limit. Consumers enable CONFIG_DMA=y.
+
+config DMA_SUNIV_INIT_PRIORITY
+	int "Allwinner suniv DMA init priority"
+	default 40
+	depends on DMA_SUNIV
+
+config DMA_SUNIV_MAX_BLOCKS
+	int "Maximum internal DMA blocks per transfer"
+	default 16
+	range 1 64
+	depends on DMA_SUNIV
+	help
+	  The suniv DMA channels have no hardware linked-list support. The
+	  driver walks the configured block list from the completion interrupt
+	  and splits one client block larger than 128 KiB (NDMA) or 16 MiB
+	  (DDMA) into consecutive sub-blocks. This is the total number of
+	  internal blocks a single transfer may use.
+
+config SPI_SUNIV
+	bool "Allwinner suniv SPI controller"
+	default y
+	depends on DT_HAS_ALLWINNER_SUNIV_SPI_ENABLED
+	select SPI
+	select PINCTRL
+	select CLOCK_CONTROL
+	select RESET
+	help
+	  Polled SPI master for the suniv SPI0/SPI1 controllers. Chip select
+	  is driven manually through SS_OWNER/SS_LEVEL; long RX, TX-only and
+	  equal-length full-duplex transfers can optionally use DMA block
+	  lists.
+
+config SPI_SUNIV_DMA
+	bool "SPI RX/TX DMA for long suniv transfers"
+	default y
+	depends on SPI_SUNIV && DMA
+	help
+	  Use the suniv normal DMA controller to drain the SPI RX FIFO for
+	  long receive transfers and to feed the TX FIFO for long transmit-only
+	  or equal-length full-duplex transfers. Short transfers, unequal
+	  large TX/RX transfers that do not fit the FIFO, and final tails stay
+	  on the CPU PIO path.
+
+config SPI_SUNIV_DMA_MIN_LEN
+	int "Minimum RX/TX length using SPI DMA"
+	default 64
+	range 1 131072
+	depends on SPI_SUNIV_DMA
+	help
+	  RX transfers shorter than this stay on the PIO path. TX-only
+	  transfers shorter than this also stay on PIO. Equal-length
+	  full-duplex uses the RX FIFO trigger level (32 B) as its floor.
+
+config SPI_SUNIV_DMA_CHUNK
+	int "SPI DMA bounce slot size"
+	default 4096
+	range 64 131072
+	depends on SPI_SUNIV_DMA
+	help
+	  Maximum bytes per bounce slot. Each slot is one block in the DMA
+	  block list; the driver rounds the usable size down to a multiple of
+	  the 32-byte RX trigger. 4 KiB matches the RT-Thread bounce size and
+	  keeps typical NOR reads in one batch. Keep it within the suniv NDMA
+	  128 KiB block limit.
+
+config SPI_SUNIV_DMA_BLOCKS
+	int "SPI DMA bounce slots per batch"
+	default 4
+	range 1 16
+	depends on SPI_SUNIV_DMA
+	help
+	  Number of bounce slots submitted as one DMA block list. A batch can
+	  move up to this many slots before the driver waits for completion.
+	  The RX and TX bounce arrays each use this many slots.
+
+config SPI_SUNIV_DMA_TRACE
+	bool "Trace first SPI DMA chunk"
+	default n
+	depends on SPI_SUNIV_DMA
+	help
+	  Print DMA readiness, the first eligible transfer and the first
+	  active RX/TX DMA chunk. Useful on hardware to prove that the DMA path
+	  (not PIO fallback) is active.

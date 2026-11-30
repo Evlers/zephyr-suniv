@@ -1,0 +1,28 @@
+# Copyright (c) 2026 Evlers
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Allwinner suniv timer channel (timer0/1/2) as a Zephyr counter device.
+
+  Child of an "allwinner,suniv-timer" block. The reg property is the channel
+  index (1 = timer1, 2 = timer2), not an MMIO address; the register block is
+  address = parent reg + 0x10 * (channel + 1).
+
+compatible: "allwinner,suniv-timer-channel"
+
+include: [base.yaml]
+
+properties:
+  reg:
+    required: true
+    description: Channel index (1 or 2).
+
+  interrupts:
+    required: true
+
+  allwinner,read-only:
+    type: boolean
+    description: |
+      Channel is owned by the system timer as its free-running clocksource.
+      The counter device exposes only counter_get_value() and rejects any
+      reconfiguration.

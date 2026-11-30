@@ -1,0 +1,12 @@
+identifier: mangopi_r3
+name: MangoPi R3 (Allwinner F1C200s)
+type: mcu
+arch: arm
+toolchain:
+  - cross-compile
+  - zephyr
+ram: 65536
+flash: 0
+supported:
+  - serial
+vendor: allwinner

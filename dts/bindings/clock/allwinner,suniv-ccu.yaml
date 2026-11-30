@@ -1,0 +1,22 @@
+# Copyright (c) 2026 Evlers
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Allwinner suniv CCU (clock control unit) block.
+
+  The block hosts the bus clock gates and reset lines for the peripherals.
+  The base addresses listed in 'ccu-bases' are indexed by the base index
+  field of the clock and reset ids (see
+  include/zephyr/dt-bindings/clock/allwinner-ccu.h).
+
+compatible: "allwinner,suniv-ccu"
+
+include: base.yaml
+
+properties:
+  ccu-bases:
+    required: true
+    type: array
+    description: |
+      CCU base addresses, indexed by the base index field of the clock
+      and reset ids. The first entry is the main CCU.
