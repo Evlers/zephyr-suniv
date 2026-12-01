@@ -1,4 +1,4 @@
-name: suniv
+name: allwinner-suniv
 
 build:
   cmake: .

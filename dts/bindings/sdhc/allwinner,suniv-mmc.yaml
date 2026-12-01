@@ -1,0 +1,50 @@
+# Copyright (c) 2026 Evlers
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Allwinner suniv SD/MMC host controller (SDC0/SDC1).
+
+  The controller has a 128-byte data FIFO and a descriptor-based internal DMA
+  engine. When no cd-gpios is provided, initialization is attempted directly
+  because some slots have no usable card-detect signal.
+
+compatible: "allwinner,suniv-mmc"
+
+include: [sdhc.yaml, pinctrl-device.yaml]
+
+properties:
+  reg:
+    required: true
+
+  interrupts:
+    required: true
+
+  clocks:
+    required: true
+
+  clock-names:
+    required: true
+
+  resets:
+    type: phandle-array
+    required: true
+
+  bus-width:
+    type: int
+    default: 4
+    enum: [1, 4]
+    description: Number of data lines wired to the slot.
+
+  cd-gpios:
+    type: phandle-array
+    description: |
+      Optional card-detect GPIO. Leave unset when the slot has no reliable
+      card-detect signal; the driver then attempts initialization directly.
+
+  pwr-gpios:
+    type: phandle-array
+    description: Optional GPIO enabling the card supply.
+
+  non-removable:
+    type: boolean
+    description: The card is soldered (eMMC or SDIO module); always present.

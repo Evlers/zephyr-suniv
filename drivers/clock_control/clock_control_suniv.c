@@ -22,6 +22,18 @@
 #define CCU_PLL_PERIPH_REG  0x028U
 #define CCU_CPU_CLK_SRC_REG 0x050U
 #define CCU_AHB_APB_CFG_REG 0x054U
+#define CCU_SDMMC0_CLK_REG  0x088U
+#define CCU_SDMMC1_CLK_REG  0x08cU
+
+#define CCU_SDMMC_CLK_GATE		BIT(31)
+#define CCU_SDMMC_CLK_SRC_MASK		GENMASK(25, 24)
+#define CCU_SDMMC_CLK_SRC_HOSC		0U
+#define CCU_SDMMC_CLK_SRC_PLL_PERIPH	1U
+#define CCU_SDMMC_SAMPLE_DLY_SHIFT	20U
+#define CCU_SDMMC_N_SHIFT		16U
+#define CCU_SDMMC_OUTPUT_DLY_SHIFT	8U
+#define CCU_SDMMC_M_MASK		GENMASK(3, 0)
+#define CCU_SDMMC_MAX_RATE		50000000U
 
 #define CCU_AHB_MUX_MASK    (0x3U << 12)
 #define CCU_AHB_MUX_SHIFT   12U
@@ -51,6 +63,11 @@ static bool ccu_cctl_is_cpu(uint32_t id)
 {
 	return ALLWINNER_CCU_ID_BIT(id) == 0xffU &&
 	       ALLWINNER_CCU_ID_REG(id) == CCU_PLL_CPU_REG;
+}
+
+static bool ccu_cctl_is_sdmmc(uint32_t reg)
+{
+	return reg == CCU_SDMMC0_CLK_REG || reg == CCU_SDMMC1_CLK_REG;
 }
 
 static int ccu_cctl_on(const struct device *dev, clock_control_subsys_t sys)
@@ -211,6 +228,20 @@ static int ccu_cctl_get_rate(const struct device *dev,
 		return 0;
 	}
 
+	if (ccu_cctl_is_sdmmc(reg)) {
+		uint32_t base = config->bases[base_idx];
+		uint32_t value = sys_read32(base + reg);
+		uint32_t src = (value & CCU_SDMMC_CLK_SRC_MASK) ==
+				       (CCU_SDMMC_CLK_SRC_PLL_PERIPH << 24) ?
+				       ccu_cctl_pll_periph_rate(base) :
+				       ALLWINNER_CCU_HOSC_RATE;
+		uint32_t m = (value & CCU_SDMMC_M_MASK) + 1U;
+		uint32_t n = FIELD_GET(GENMASK(17, 16), value);
+
+		*rate = src / (m << n);
+		return 0;
+	}
+
 	if (reg == 0x068U) {
 		/* APB bus gate, including the UART bus clocks. */
 		*rate = ccu_cctl_apb_rate(config->bases[base_idx]);
@@ -229,11 +260,60 @@ static int ccu_cctl_set_rate(const struct device *dev,
 			     clock_control_subsys_t sys,
 			     clock_control_subsys_rate_t rate)
 {
-	ARG_UNUSED(dev);
-	ARG_UNUSED(sys);
-	ARG_UNUSED(rate);
+	const struct ccu_cctl_config *config = dev->config;
+	struct ccu_cctl_data *data = dev->data;
+	uint32_t id = (uint32_t)(uintptr_t)sys;
+	uint32_t base_idx = ALLWINNER_CCU_ID_BASE(id);
+	uint32_t reg = ALLWINNER_CCU_ID_REG(id);
+	uint32_t hz = (uint32_t)(uintptr_t)rate;
+	uint32_t src_hz, src_sel, div, n, out_dly, sample_dly;
 
-	return -ENOTSUP;
+	if (base_idx >= config->n_bases || !ccu_cctl_is_sdmmc(reg)) {
+		return -ENOTSUP;
+	}
+	if (hz == 0U || hz > CCU_SDMMC_MAX_RATE) {
+		return -EINVAL;
+	}
+
+	if (hz <= ALLWINNER_CCU_HOSC_RATE) {
+		src_hz = ALLWINNER_CCU_HOSC_RATE;
+		src_sel = CCU_SDMMC_CLK_SRC_HOSC;
+	} else {
+		src_hz = ccu_cctl_pll_periph_rate(config->bases[base_idx]);
+		src_sel = CCU_SDMMC_CLK_SRC_PLL_PERIPH;
+	}
+
+	div = DIV_ROUND_UP(src_hz, hz);
+	for (n = 0; div > 16U; n++) {
+		div = DIV_ROUND_UP(div, 2U);
+	}
+	if (n > 3U) {
+		return -EINVAL;
+	}
+
+	if (hz <= 400000U) {
+		out_dly = 0;
+		sample_dly = 0;
+	} else if (hz <= 25000000U) {
+		out_dly = 0;
+		sample_dly = 5;
+	} else {
+		out_dly = 3;
+		sample_dly = 4;
+	}
+
+	K_SPINLOCK(&data->lock) {
+		uint32_t base = config->bases[base_idx];
+		uint32_t value = sys_read32(base + reg) & CCU_SDMMC_CLK_GATE;
+
+		value |= (src_sel << 24) |
+			 (sample_dly << CCU_SDMMC_SAMPLE_DLY_SHIFT) |
+			 (n << CCU_SDMMC_N_SHIFT) |
+			 (out_dly << CCU_SDMMC_OUTPUT_DLY_SHIFT) | (div - 1U);
+		sys_write32(value, base + reg);
+	}
+
+	return 0;
 }
 
 static DEVICE_API(clock_control, ccu_cctl_driver_api) = {

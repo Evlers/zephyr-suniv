@@ -7,6 +7,10 @@
 	model = "MangoPi R3 (Allwinner F1C200s)";
 	compatible = "allwinner,mangopi-r3", "allwinner,suniv-f1c200s";
 
+	aliases {
+		sdhc0 = &mmc0;
+	};
+
 	chosen {
 		zephyr,console = &uart1;
 		zephyr,shell-uart = &uart1;
@@ -45,6 +49,40 @@
 			bias-pull-up;
 			allwinner,drive-level = <2>;
 		};
+	};
+
+	/* SDC0 on PF0..PF5, mux function 2. */
+	mmc0_pins: mmc0-pins {
+		mmc0_clk {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PF, 2, 2)>;
+			bias-disable;
+			allwinner,drive-level = <2>;
+		};
+		mmc0_cmd_data {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PF, 3, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PF, 1, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PF, 0, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PF, 5, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PF, 4, 2)>;
+			bias-pull-up;
+			allwinner,drive-level = <2>;
+		};
+	};
+};
+
+&mmc0 {
+	status = "okay";
+	pinctrl-0 = <&mmc0_pins>;
+	pinctrl-names = "default";
+	bus-width = <4>;
+	min-bus-freq = <400000>;
+	max-bus-freq = <50000000>;
+	power-delay-ms = <10>;
+
+	sdmmc {
+		compatible = "zephyr,sdmmc-disk";
+		disk-name = "SD";
+		status = "okay";
 	};
 };
 

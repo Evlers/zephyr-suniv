@@ -36,6 +36,7 @@ implemented yet.
 | SPI | planned | verified | SPI0/SPI1, manual CS |
 | DMA | planned | verified | NDMA 0-3 + DDMA 4-7, block lists |
 | SPI RX/TX/full-duplex DMA | planned | verified | NDMA |
+| SD/MMC | planned | verified | SDC0, 4-bit, IDMAC, 400 kHz / 25 MHz |
 
 Blocks without a driver yet are listed below.
 
@@ -47,7 +48,6 @@ expose every interface.
 
 | Block | Peripherals | Notes |
 | --- | --- | --- |
-| Storage | SD/MMC | |
 | Display | Display Engine (DEBE/DEFE), TCON, LCD RGB/i8080, TV CVBS output | next driver milestone |
 | Video input | CSI, CVBS/TVD | |
 | Video codec | H.264/MPEG/JPEG decoder, MJPEG/JPEG encoder | |
@@ -90,7 +90,7 @@ zephyr-suniv/
 `zephyr/module.yml`:
 
 ```yaml
-name: suniv
+name: allwinner-suniv
 
 build:
   cmake: .
@@ -104,7 +104,7 @@ build:
 Board build target:
 
 ```text
-mangopi_r3/f1c200s
+mangopi_r3
 ```
 
 Future F1C100s boards go under `boards/allwinner/<board>/` and select
@@ -141,7 +141,7 @@ Requirements: a Zephyr v4.5.0 west workspace, Python/west, an ARM GNU
 5. Build the application for the board target:
 
    ```sh
-   west build -p always -b mangopi_r3/f1c200s <application>
+   west build -b mangopi_r3 <application>
    ```
 
 The module provides `board_root`, `soc_root` and `dts_root` through

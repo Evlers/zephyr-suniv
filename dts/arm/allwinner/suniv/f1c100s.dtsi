@@ -198,6 +198,17 @@
 			};
 		};
 
+		mmc0: mmc@1c0f000 {
+			compatible = "allwinner,suniv-mmc";
+			reg = <0x01c0f000 0x1000>;
+			interrupts = <23 0>;
+			interrupt-parent = <&intc>;
+			clocks = <&cctl CLK_BUS_MMC0>, <&cctl CLK_SDMMC0>;
+			clock-names = "bus", "mod";
+			resets = <&rctl RST_BUS_MMC0>;
+			status = "disabled";
+		};
+
 		spi0: spi@1c05000 {
 			compatible = "allwinner,suniv-spi";
 			reg = <0x01c05000 0x1000>;

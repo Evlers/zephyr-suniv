@@ -54,7 +54,7 @@ config COUNTER_SUNIV
 	  read-only as the system clocksource; timer2 supports free-running,
 	  periodic and one-shot modes with one alarm channel.
 
-config DMA_SUNIV
+menuconfig DMA_SUNIV
 	bool "Allwinner suniv NDMA + DDMA controller"
 	default y
 	depends on DMA
@@ -65,16 +65,16 @@ config DMA_SUNIV
 	  executes the Zephyr DMA block list in software and splits oversized
 	  blocks at the channel limit. Consumers enable CONFIG_DMA=y.
 
+if DMA_SUNIV
+
 config DMA_SUNIV_INIT_PRIORITY
 	int "Allwinner suniv DMA init priority"
 	default 40
-	depends on DMA_SUNIV
 
 config DMA_SUNIV_MAX_BLOCKS
 	int "Maximum internal DMA blocks per transfer"
 	default 16
 	range 1 64
-	depends on DMA_SUNIV
 	help
 	  The suniv DMA channels have no hardware linked-list support. The
 	  driver walks the configured block list from the completion interrupt
@@ -82,7 +82,57 @@ config DMA_SUNIV_MAX_BLOCKS
 	  (DDMA) into consecutive sub-blocks. This is the total number of
 	  internal blocks a single transfer may use.
 
-config SPI_SUNIV
+endif # DMA_SUNIV
+
+menuconfig SDHC_SUNIV
+	bool "Allwinner suniv SD/MMC host controller"
+	default y
+	depends on SDHC
+	depends on DT_HAS_ALLWINNER_SUNIV_MMC_ENABLED
+	select SDHC_SUPPORTS_NATIVE_MODE
+	select CACHE_MANAGEMENT
+	select PINCTRL
+	select CLOCK_CONTROL
+	select RESET
+	select GPIO
+	help
+	  SD/MMC host controller driver for the suniv SDC0/SDC1 blocks. The
+	  controller uses its internal descriptor-based DMA engine. Slots
+	  without a card-detect GPIO attempt initialization directly.
+
+if SDHC_SUNIV
+
+config SDHC_SUNIV_MAX_DESC
+	int "Number of IDMAC descriptors"
+	default 64
+	range 2 256
+	help
+	  Each descriptor moves up to 4 KiB, so this bounds one DMA transfer.
+	  Larger requests fall back to the CPU FIFO path.
+
+config SDHC_SUNIV_USE_DMA
+	bool "Move transfer data through the IDMAC"
+	default y
+	help
+	  Disable to keep every data transfer on the CPU FIFO path, for
+	  isolating problems in the DMA path.
+
+config SDHC_SUNIV_BOUNCE_KB
+	int "Size of the DMA bounce buffer in KiB"
+	default 16
+	range 0 256
+	help
+	  The IDMAC needs cache-line aligned memory. Transfers from or to
+	  other buffers go through this buffer, allocated on first use; larger
+	  buffers use the CPU FIFO path. 0 disables the bounce buffer.
+
+endif # SDHC_SUNIV
+
+config SDHC_BUFFER_ALIGNMENT
+	int
+	default 32 if SDHC_SUNIV
+
+menuconfig SPI_SUNIV
 	bool "Allwinner suniv SPI controller"
 	default y
 	depends on DT_HAS_ALLWINNER_SUNIV_SPI_ENABLED
@@ -96,10 +146,12 @@ config SPI_SUNIV
 	  equal-length full-duplex transfers can optionally use DMA block
 	  lists.
 
-config SPI_SUNIV_DMA
+if SPI_SUNIV
+
+menuconfig SPI_SUNIV_DMA
 	bool "SPI RX/TX DMA for long suniv transfers"
 	default y
-	depends on SPI_SUNIV && DMA
+	depends on DMA
 	help
 	  Use the suniv normal DMA controller to drain the SPI RX FIFO for
 	  long receive transfers and to feed the TX FIFO for long transmit-only
@@ -107,11 +159,12 @@ config SPI_SUNIV_DMA
 	  large TX/RX transfers that do not fit the FIFO, and final tails stay
 	  on the CPU PIO path.
 
+if SPI_SUNIV_DMA
+
 config SPI_SUNIV_DMA_MIN_LEN
 	int "Minimum RX/TX length using SPI DMA"
 	default 64
 	range 1 131072
-	depends on SPI_SUNIV_DMA
 	help
 	  RX transfers shorter than this stay on the PIO path. TX-only
 	  transfers shorter than this also stay on PIO. Equal-length
@@ -121,7 +174,6 @@ config SPI_SUNIV_DMA_CHUNK
 	int "SPI DMA bounce slot size"
 	default 4096
 	range 64 131072
-	depends on SPI_SUNIV_DMA
 	help
 	  Maximum bytes per bounce slot. Each slot is one block in the DMA
 	  block list; the driver rounds the usable size down to a multiple of
@@ -133,7 +185,6 @@ config SPI_SUNIV_DMA_BLOCKS
 	int "SPI DMA bounce slots per batch"
 	default 4
 	range 1 16
-	depends on SPI_SUNIV_DMA
 	help
 	  Number of bounce slots submitted as one DMA block list. A batch can
 	  move up to this many slots before the driver waits for completion.
@@ -142,8 +193,11 @@ config SPI_SUNIV_DMA_BLOCKS
 config SPI_SUNIV_DMA_TRACE
 	bool "Trace first SPI DMA chunk"
 	default n
-	depends on SPI_SUNIV_DMA
 	help
 	  Print DMA readiness, the first eligible transfer and the first
 	  active RX/TX DMA chunk. Useful on hardware to prove that the DMA path
 	  (not PIO fallback) is active.
+
+endif # SPI_SUNIV_DMA
+
+endif # SPI_SUNIV

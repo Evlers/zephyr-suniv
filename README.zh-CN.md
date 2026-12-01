@@ -34,6 +34,7 @@ Allwinner **suniv** 系列（F1C100s / F1C200s，ARM926EJ-S，ARMv5TEJ）的
 | SPI | planned | verified | SPI0/SPI1，手动 CS |
 | DMA | planned | verified | NDMA 0-3 + DDMA 4-7，block list |
 | SPI RX/TX/全双工 DMA | planned | verified | NDMA |
+| SD/MMC | planned | verified | SDC0，4-bit，IDMAC，400 kHz / 25 MHz |
 
 还没有驱动的模块见下表。
 
@@ -44,7 +45,6 @@ MangoPi R3 不一定引出所有接口。
 
 | 模块 | 外设 | 说明 |
 | --- | --- | --- |
-| 存储 | SD/MMC | |
 | 显示 | Display Engine（DEBE/DEFE）、TCON、LCD RGB/i8080、TV CVBS 输出 | 下一个驱动里程碑 |
 | 视频输入 | CSI、CVBS/TVD | |
 | 视频编解码 | H.264/MPEG/JPEG 解码，MJPEG/JPEG 编码 | |
@@ -87,7 +87,7 @@ zephyr-suniv/
 `zephyr/module.yml`：
 
 ```yaml
-name: suniv
+name: allwinner-suniv
 
 build:
   cmake: .
@@ -101,7 +101,7 @@ build:
 板级构建目标：
 
 ```text
-mangopi_r3/f1c200s
+mangopi_r3
 ```
 
 后续 F1C100s 板在 `boards/allwinner/<board>/` 下增加，板级 `defconfig` 选择
@@ -137,7 +137,7 @@ mangopi_r3/f1c200s
 5. 为板级目标构建应用：
 
    ```sh
-   west build -p always -b mangopi_r3/f1c200s <application>
+   west build -b mangopi_r3 <application>
    ```
 
 本模块通过 `zephyr/module.yml` 提供 `board_root`、`soc_root` 和 `dts_root`；
