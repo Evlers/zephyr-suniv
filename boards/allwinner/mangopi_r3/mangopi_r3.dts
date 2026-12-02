@@ -1,3 +1,11 @@
+/*
+ * Copyright (c) 2026 Evlers
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * MangoPi R3 (F1C200s) board devicetree.
+ */
+
 /dts-v1/;
 
 #include <allwinner/suniv/f1c200s.dtsi>

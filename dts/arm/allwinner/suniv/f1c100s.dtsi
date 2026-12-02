@@ -1,4 +1,8 @@
 /*
+ * Copyright (c) 2026 Evlers
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
  * Allwinner suniv F1C100s SoC devicetree (shared by F1C200s).
  *
  * The minimal port only describes what the first milestone uses:
