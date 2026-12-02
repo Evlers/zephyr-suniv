@@ -51,6 +51,23 @@
 		};
 	};
 
+	/* TWI0 on PD0 (SDA) / PD12 (SCL), raw PIO mux value 3 (datasheet
+	 * "Multiplexing Function 3"). The schematic has external 10K pull-ups
+	 * (R21/R22) to VCC3V3.
+	 */
+	i2c0_pins: i2c0-pins {
+		i2c0_sda {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 0, 3)>;
+			bias-disable;
+			allwinner,drive-level = <2>;
+		};
+		i2c0_scl {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 12, 3)>;
+			bias-disable;
+			allwinner,drive-level = <2>;
+		};
+	};
+
 	/* SDC0 on PF0..PF5, mux function 2. */
 	mmc0_pins: mmc0-pins {
 		mmc0_clk {
@@ -91,6 +108,17 @@
 	pinctrl-names = "default";
 };
 
+/* TWI0: NS2009 resistive touch controller (U6, 0x48) and the optional
+ * GT911 panel connector share these pins. The NS2009 is the on-board device;
+ * its A0 pin is tied low, so the 7-bit address is 0x48.
+ */
+&i2c0 {
+	status = "okay";
+	pinctrl-0 = <&i2c0_pins>;
+	pinctrl-names = "default";
+	clock-frequency = <100000>;
+};
+
 &spi0 {
 	status = "okay";
 	pinctrl-0 = <&spi0_pins>;
@@ -109,12 +137,13 @@
 			#size-cells = <1>;
 
 			/*
-			 * 0x0-0xfffff is deliberately left blank: the BROM has
-			 * no boot image there, so a reset falls back to FEL.
+			 * 0x000000-0x00ffff: bootloader
+			 * 0x100000-0x8fffff: application image
+			 * 0x900000-0xffffff: storage
 			 */
-			storage_partition: partition@100000 {
+			storage_partition: partition@900000 {
 				label = "storage";
-				reg = <0x100000 0xf00000>;
+				reg = <0x900000 0x700000>;
 			};
 		};
 	};

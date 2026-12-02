@@ -1,0 +1,28 @@
+# Copyright (c) 2026 Evlers
+# SPDX-License-Identifier: Apache-2.0
+
+description: Allwinner suniv TWI (I2C) controller
+
+compatible: "allwinner,suniv-twi"
+
+include: [i2c-controller.yaml, pinctrl-device.yaml]
+
+properties:
+  reg:
+    required: true
+
+  clocks:
+    required: true
+
+  resets:
+    type: phandle-array
+    required: true
+
+  clock-frequency:
+    required: true
+    description: |
+      TWI bus clock in Hz. The suniv driver supports 100000 (standard mode)
+      and 400000 (fast mode).
+
+  interrupts:
+    description: TWI interrupt (the driver currently polls the status flag).

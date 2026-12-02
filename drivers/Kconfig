@@ -34,6 +34,51 @@ config RESET_SUNIV
 	help
 	  Reset line driver for the suniv CCU.
 
+config BOOT_MAILBOX_SUNIV
+	bool "Allwinner suniv boot mailbox"
+	default y
+	depends on DT_HAS_ALLWINNER_SUNIV_BOOT_MAILBOX_ENABLED
+	select CACHE_MANAGEMENT
+	help
+	  Shared bootloader/application mailbox at the end of low SRAM. It
+	  provides the application-to-bootloader FEL request and the DRAM size
+	  reported by the bootloader. The size is available through
+	  suniv_boot_get_dram_size_mb() and the bootinfo shell command.
+
+menuconfig I2C_SUNIV
+	bool "Allwinner suniv TWI (I2C) controller"
+	default y
+	depends on I2C
+	depends on DT_HAS_ALLWINNER_SUNIV_TWI_ENABLED
+	depends on CLOCK_CONTROL
+	depends on RESET
+	select PINCTRL
+	help
+	  Hardware-interrupt I2C controller driver for the suniv TWI0/TWI1/TWI2
+	  blocks. The IRQ state machine drives START, repeated START, address,
+	  data and STOP; the synchronous transfer API and the asynchronous
+	  i2c_transfer_cb() API share the same engine. The bus clock is derived
+	  from the APB input clock. NACK, timeout and bus-error recovery are
+	  supported. The driver uses the pinctrl, clock and reset references
+	  from devicetree.
+
+if I2C_SUNIV
+
+config I2C_SUNIV_INIT_PRIORITY
+	int "Allwinner suniv TWI init priority"
+	default 80
+
+config I2C_SUNIV_TIMEOUT_MS
+	int "Allwinner suniv TWI status/transfer timeout"
+	default 100
+	range 1 1000
+	help
+	  Per-event idle timeout and STOP/recovery timeout. A timed-out transfer
+	  is aborted from the system work queue, which bit-bangs up to nine
+	  recovery clocks, issues a STOP, and reinitializes the controller.
+
+endif # I2C_SUNIV
+
 config TIMER_SUNIV
 	bool "Allwinner suniv system timer"
 	default y

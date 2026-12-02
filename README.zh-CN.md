@@ -34,7 +34,9 @@ Allwinner **suniv** 系列（F1C100s / F1C200s，ARM926EJ-S，ARMv5TEJ）的
 | SPI | planned | verified | SPI0/SPI1，手动 CS |
 | DMA | planned | verified | NDMA 0-3 + DDMA 4-7，block list |
 | SPI RX/TX/全双工 DMA | planned | verified | NDMA |
+| I2C | planned | verified | TWI0，中断 + 异步回调，NS2009 @ 0x48，重复 START / NACK / 超时恢复 |
 | SD/MMC | planned | verified | SDC0，4-bit，IDMAC，400 kHz / 25 MHz |
+| Boot mailbox | planned | verified | SRAM 0x7fe0，`fel`，`bootinfo` |
 
 还没有驱动的模块见下表。
 
@@ -49,7 +51,6 @@ MangoPi R3 不一定引出所有接口。
 | 视频输入 | CSI、CVBS/TVD | |
 | 视频编解码 | H.264/MPEG/JPEG 解码，MJPEG/JPEG 编码 | |
 | 音频 | Audio codec、I2S/PCM、OWA/S/PDIF | 下一个驱动里程碑 |
-| I2C | TWI0/TWI1/TWI2 | |
 | 输入 | KEYADC、触摸屏（TP）、CIR 接收 | |
 | 其他 | PWM、USB 2.0 OTG、看门狗（WDT API）、智能卡（RSBTM） | WDT 寄存器目前只被 reboot 路径使用 |
 

@@ -37,6 +37,8 @@ implemented yet.
 | DMA | planned | verified | NDMA 0-3 + DDMA 4-7, block lists |
 | SPI RX/TX/full-duplex DMA | planned | verified | NDMA |
 | SD/MMC | planned | verified | SDC0, 4-bit, IDMAC, 400 kHz / 25 MHz |
+| I2C | planned | verified | TWI0, IRQ + async callback, NS2009 @ 0x48, repeated START / NACK / timeout recovery |
+| Boot mailbox | planned | verified | SRAM 0x7fe0, `fel`, `bootinfo` |
 
 Blocks without a driver yet are listed below.
 
@@ -52,7 +54,6 @@ expose every interface.
 | Video input | CSI, CVBS/TVD | |
 | Video codec | H.264/MPEG/JPEG decoder, MJPEG/JPEG encoder | |
 | Audio | Audio codec, I2S/PCM, OWA/S/PDIF | next driver milestone |
-| I2C | TWI0/TWI1/TWI2 | |
 | Input | KEYADC, touch panel (TP), CIR receiver | |
 | Other | PWM, USB 2.0 OTG, watchdog (WDT API), smart card (RSBTM) | WDT registers are used by the reboot path only |
 

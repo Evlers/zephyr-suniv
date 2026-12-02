@@ -1,0 +1,18 @@
+# Copyright (c) 2026 Evlers
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Allwinner suniv boot mailbox.
+
+  The bootloader and the application share a 32-byte mailbox at the end of
+  the reliable low SRAM window. Offset 24 is the application-to-bootloader
+  FEL request; offset 28 is the DRAM size detected by the bootloader.
+
+compatible: "allwinner,suniv-boot-mailbox"
+
+include: [base.yaml]
+
+properties:
+  reg:
+    required: true
+    description: 32-byte mailbox window in SRAM.
