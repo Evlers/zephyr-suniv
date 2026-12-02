@@ -1,0 +1,28 @@
+# USB host class support for the suniv adapter module.
+
+config USBH_MSC_CLASS
+	bool "USB host mass storage (BOT/SCSI) class"
+	default y
+	depends on USB_HOST_STACK
+	help
+	  Read-only USB Mass Storage Bulk-Only Transport class for the Zephyr
+	  host stack. It implements TEST UNIT READY, INQUIRY, READ CAPACITY(10)
+	  and READ(10) and exposes usbh_msc_read_blocks(). Writes and formatting
+	  are not implemented.
+
+if USBH_MSC_CLASS
+
+config USBH_MSC_MAX_XFER
+	int "Maximum bytes per SCSI READ(10)"
+	default 4096
+	range 512 16384
+	help
+	  Large block reads are split into commands of at most this size. It
+	  must not exceed CONFIG_UHC_BUF_POOL_SIZE because each transfer uses
+	  one UHC request buffer.
+
+module = USBH_MSC
+module-str = usbh msc
+source "subsys/logging/Kconfig.template.log_config"
+
+endif # USBH_MSC_CLASS

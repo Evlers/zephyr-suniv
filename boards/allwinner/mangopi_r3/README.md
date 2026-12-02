@@ -1,6 +1,6 @@
 # MangoPi R3 (Allwinner F1C200s)
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+[简体中文](README.zh-CN.md) | English
 
 MangoPi R3 board support inside the `zephyr-suniv` module.
 

@@ -1,6 +1,6 @@
 # MangoPi R3（Allwinner F1C200s）
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+[English](README.md) | 简体中文
 
 `zephyr-suniv` 模块中的 MangoPi R3 板级支持。
 

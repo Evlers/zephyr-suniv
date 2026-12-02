@@ -1,6 +1,6 @@
 # zephyr-suniv
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+[简体中文](README.zh-CN.md) | English
 
 Out-of-tree Zephyr support for the Allwinner **suniv** family
 (F1C100s / F1C200s, ARM926EJ-S, ARMv5TEJ).
@@ -39,6 +39,8 @@ implemented yet.
 | SD/MMC | planned | verified | SDC0, 4-bit, IDMAC, 400 kHz / 25 MHz |
 | I2C | planned | verified | TWI0, IRQ + async callback, NS2009 @ 0x48, repeated START / NACK / timeout recovery |
 | Boot mailbox | planned | verified | SRAM 0x7fe0, `fel`, `bootinfo` |
+| USB device (MUSB) | planned | verified | Zephyr device-next UDC + UTMI PHY; HS 480 Mbit/s, CDC ACM, MSC RAM disk, HID vendor reports |
+| USB host (MUSB) | planned | prepared | Zephyr UHC PIO driver, host MSC (BOT/SCSI) class and read-only FAT sample; host-mode entry verified, U-disk test pending |
 
 Blocks without a driver yet are listed below.
 
@@ -55,7 +57,7 @@ expose every interface.
 | Video codec | H.264/MPEG/JPEG decoder, MJPEG/JPEG encoder | |
 | Audio | Audio codec, I2S/PCM, OWA/S/PDIF | next driver milestone |
 | Input | KEYADC, touch panel (TP), CIR receiver | |
-| Other | PWM, USB 2.0 OTG, watchdog (WDT API), smart card (RSBTM) | WDT registers are used by the reboot path only |
+| Other | PWM, watchdog (WDT API), smart card (RSBTM) | WDT registers are used by the reboot path only |
 
 ## Layout
 

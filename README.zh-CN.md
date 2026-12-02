@@ -1,6 +1,6 @@
 # zephyr-suniv
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+[English](README.md) | 简体中文
 
 Allwinner **suniv** 系列（F1C100s / F1C200s，ARM926EJ-S，ARMv5TEJ）的
 树外 Zephyr 适配模块。
@@ -37,6 +37,8 @@ Allwinner **suniv** 系列（F1C100s / F1C200s，ARM926EJ-S，ARMv5TEJ）的
 | I2C | planned | verified | TWI0，中断 + 异步回调，NS2009 @ 0x48，重复 START / NACK / 超时恢复 |
 | SD/MMC | planned | verified | SDC0，4-bit，IDMAC，400 kHz / 25 MHz |
 | Boot mailbox | planned | verified | SRAM 0x7fe0，`fel`，`bootinfo` |
+| USB device (MUSB) | planned | verified | Zephyr device-next UDC + UTMI PHY；HS 480 Mbit/s、CDC ACM、MSC RAM disk、HID 自定义报告 |
+| USB host (MUSB) | planned | prepared | Zephyr UHC PIO 驱动、Host MSC (BOT/SCSI) 类与只读 FAT 示例；host 模式进入已验证，U 盘待测 |
 
 还没有驱动的模块见下表。
 
@@ -52,7 +54,7 @@ MangoPi R3 不一定引出所有接口。
 | 视频编解码 | H.264/MPEG/JPEG 解码，MJPEG/JPEG 编码 | |
 | 音频 | Audio codec、I2S/PCM、OWA/S/PDIF | 下一个驱动里程碑 |
 | 输入 | KEYADC、触摸屏（TP）、CIR 接收 | |
-| 其他 | PWM、USB 2.0 OTG、看门狗（WDT API）、智能卡（RSBTM） | WDT 寄存器目前只被 reboot 路径使用 |
+| 其他 | PWM、看门狗（WDT API）、智能卡（RSBTM） | WDT 寄存器目前只被 reboot 路径使用 |
 
 ## 目录
 

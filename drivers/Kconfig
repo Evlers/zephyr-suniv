@@ -246,3 +246,114 @@ config SPI_SUNIV_DMA_TRACE
 endif # SPI_SUNIV_DMA
 
 endif # SPI_SUNIV
+
+config UDC_MUSB_SUNIV
+	bool "Allwinner suniv MUSB USB device controller"
+	default y
+	depends on UDC_DRIVER
+	depends on DT_HAS_ALLWINNER_SUNIV_MUSB_ENABLED
+	depends on CLOCK_CONTROL
+	depends on RESET
+	help
+	  Mentor MUSB device-mode driver for the suniv USB 2.0 OTG block.
+	  It provides endpoint 0 and the three configurable IN/OUT endpoint
+	  pairs in full-speed mode through the Zephyr UDC device-next API.
+
+if UDC_MUSB_SUNIV
+
+config UDC_MUSB_SUNIV_STACK_SIZE
+	int "MUSB UDC thread stack size"
+	default 2048
+	help
+	  Stack size for the thread that processes setup, IN and OUT events.
+
+config UDC_MUSB_SUNIV_THREAD_PRIORITY
+	int "MUSB UDC thread priority"
+	default 8
+	help
+	  Cooperative priority of the UDC event thread.
+
+config UDC_MUSB_SUNIV_HIGH_SPEED
+	bool "High-speed (480 Mbit/s) support"
+	default y
+	select UDC_DRIVER_HAS_HIGH_SPEED_SUPPORT
+	help
+	  Enable the UTMI+ Level 3 high-speed mode of the MUSB controller.
+	  The device chirps during the host reset and falls back to full-speed
+	  when the host or a hub does not support high-speed.
+
+config UDC_MUSB_SUNIV_FIFO_RAM_SIZE
+	int "USB FIFO RAM budget in bytes"
+	default 2048
+	range 512 8192
+	help
+	  Total FIFO RAM used by the dynamic endpoint allocation. The F1C200s
+	  datasheet documents 2048 bytes; the vendor BSP selects an 8 KiB
+	  mapping. Keep the conservative default unless larger FIFOs are
+	  required.
+
+module = UDC_MUSB_SUNIV
+module-str = udc musb suniv
+source "subsys/logging/Kconfig.template.log_config"
+
+endif # UDC_MUSB_SUNIV
+
+config UHC_MUSB_SUNIV
+	bool "Allwinner suniv MUSB USB host controller"
+	default y
+	depends on UHC_DRIVER
+	depends on DT_HAS_ALLWINNER_SUNIV_MUSB_ENABLED
+	depends on CLOCK_CONTROL
+	depends on RESET
+	depends on !UDC_MUSB_SUNIV
+	help
+	  Mentor MUSB host-mode driver for the suniv USB 2.0 OTG block. It
+	  shares the controller, PHY and IRQ with the device-mode driver, so
+	  UDC_MUSB_SUNIV must be disabled when this option is enabled (a
+	  bidirectional Kconfig dependency would form a loop). The driver uses
+	  PIO transfers and
+	  implements the Zephyr UHC API; the root port is forced into the
+	  A-device role because the ID pin is not wired on the MangoPi R3.
+
+if UHC_MUSB_SUNIV
+
+config UHC_MUSB_SUNIV_FIFO_RAM_SIZE
+	int "USB host FIFO RAM budget in bytes"
+	default 2048
+	range 512 8192
+	help
+	  FIFO RAM used by the host channel allocator. EP0 always uses the
+	  first 64 bytes and the active channel uses the next power-of-two
+	  block. The F1C200s datasheet documents 2048 bytes.
+
+module = UHC_MUSB_SUNIV
+module-str = uhc musb suniv
+source "subsys/logging/Kconfig.template.log_config"
+
+endif # UHC_MUSB_SUNIV
+
+config USB_PHY_SUNIV
+	bool "Allwinner suniv USB 2.0 PHY driver"
+	default y
+	depends on DT_HAS_ALLWINNER_SUNIV_USB_PHY_ENABLED
+	depends on CLOCK_CONTROL
+	depends on RESET
+	help
+	  Clock, reset, SRAM remap and tuning for the F1C100s/F1C200s UTMI
+	  PHY. The ID pin and VBUS comparator are not wired to the SoC on the
+	  MangoPi R3, so the PHY forces the ID state selected by the UDC
+	  (B-device) or UHC (A-device) driver.
+
+if USB_PHY_SUNIV
+
+config USB_PHY_SUNIV_INIT_PRIORITY
+	int "USB PHY init priority"
+	default 40
+	help
+	  Must run before the UDC driver.
+
+module = USB_PHY_SUNIV
+module-str = usb phy suniv
+source "subsys/logging/Kconfig.template.log_config"
+
+endif # USB_PHY_SUNIV

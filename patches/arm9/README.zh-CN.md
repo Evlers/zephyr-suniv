@@ -1,6 +1,6 @@
 # ARMv5 / ARM9 补丁系列
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+[English](README.md) | 简体中文
 
 Zephyr v4.5.0 带有 ARM9 的 Kconfig 骨架和
 `add_subdirectory_ifdef(CONFIG_CPU_AARCH32_ARM9 arm9)` 入口，但没有完整的

@@ -1,0 +1,40 @@
+# Copyright (c) 2026 Evlers
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Allwinner suniv USB 2.0 OTG controller (Mentor MUSB core with an indexed
+  endpoint register window and configurable FIFO RAM), device mode.
+
+  The F1C100s/F1C200s MUSB window is at 0x01c13000, the PHY glue at
+  0x01c13400 and the OTG interrupt is 26. The controller uses the sunxi
+  register layout where the index registers at 0x80 are followed by a
+  two-byte hole before TXTYPE.
+
+compatible: "allwinner,suniv-musb"
+
+include: [base.yaml, reset-device.yaml, usb-controller.yaml]
+
+properties:
+  reg:
+    required: true
+
+  interrupts:
+    required: true
+
+  clocks:
+    type: phandle-array
+    required: true
+    description: OTG bus clock gate (CLK_BUS_OTG).
+
+  resets:
+    required: true
+    description: OTG bus reset line (RST_BUS_OTG).
+
+  phys:
+    type: phandle-array
+    required: true
+    description: UTMI PHY used by the controller.
+
+  phy-names:
+    type: string-array
+    description: Must be "usb2-phy" when present.

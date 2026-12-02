@@ -1,0 +1,3 @@
+# Subsystem options for the suniv adapter module.
+
+rsource "usb/host/Kconfig"

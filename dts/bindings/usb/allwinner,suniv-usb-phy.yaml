@@ -1,0 +1,41 @@
+# Copyright (c) 2026 Evlers
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Allwinner suniv USB 2.0 UTMI PHY glue. Only USB_DP/USB_DM are routed to
+  the SoC on the MangoPi R3; the ID pin and VBUS comparator are not wired,
+  so the PHY must be forced into the B-device role by software.
+
+compatible: "allwinner,suniv-usb-phy"
+
+include: [base.yaml, reset-device.yaml, phy-controller.yaml]
+
+properties:
+  reg:
+    required: true
+    description: PHY glue window starting at ISCR (0x01c13400).
+
+  clocks:
+    type: phandle-array
+    required: true
+    description: USBPHY 24 MHz clock gate (CLK_USB_PHY).
+
+  resets:
+    required: true
+    description: USBPHY reset line (RST_USB_PHY).
+
+  sram-remap-reg:
+    type: int
+    description: |
+      SRAM controller register used to hand the USB FIFO RAM to the OTG
+      controller. Zero or absent leaves the mapping untouched.
+
+  sram-remap-set:
+    type: int
+    default: 0
+    description: Bits to set in sram-remap-reg.
+
+  sram-remap-clear:
+    type: int
+    default: 0
+    description: Bits to clear in sram-remap-reg.

@@ -1,6 +1,6 @@
 # ARMv5 / ARM9 patch series
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+[简体中文](README.zh-CN.md) | English
 
 Zephyr v4.5.0 provides the ARM9 Kconfig scaffolding and the
 `add_subdirectory_ifdef(CONFIG_CPU_AARCH32_ARM9 arm9)` hook, but not the full
