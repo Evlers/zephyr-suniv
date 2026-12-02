@@ -1,4 +1,8 @@
 /*
+ * Copyright (c) 2026 Evlers
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
  * Allwinner suniv SPI controller driver (SPI0/SPI1).
  *
  * Zephyr SPI driver built on the standard spi_context buffer, chip-select,

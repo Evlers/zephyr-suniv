@@ -1,4 +1,8 @@
 /*
+ * Copyright (c) 2026 Evlers
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
  * Allwinner suniv DMA driver (NDMA + DDMA).
  *
  * The suniv DMA controller has four normal channels at 0x100 + n * 0x20

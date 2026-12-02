@@ -1,4 +1,8 @@
 /*
+ * Copyright (c) 2026 Evlers
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
  * Allwinner suniv timer channels as Zephyr counter devices.
  *
  * Timer1 is owned by the system clock driver and exposed read-only as the

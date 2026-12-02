@@ -2,9 +2,7 @@
  * Copyright (c) 2026 Evlers
  *
  * SPDX-License-Identifier: Apache-2.0
- */
-
-/*
+ *
  * Allwinner suniv PIO GPIO driver.
  *
  * The upstream allwinner,sunxi-gpio driver uses the same per-bank model but

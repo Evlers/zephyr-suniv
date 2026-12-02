@@ -1,4 +1,8 @@
 /*
+ * Copyright (c) 2026 Evlers
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
  * Allwinner suniv CCU bus clock gate driver.
  *
  * The clock id encodes the CCU base index, the register offset and the gate

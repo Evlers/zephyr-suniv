@@ -1,4 +1,8 @@
 /*
+ * Copyright (c) 2026 Evlers
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
  * Allwinner suniv (F1C100s / F1C200s) minimal SoC support.
  *
  * - INTC is the suniv interrupt controller at 0x01C20400.

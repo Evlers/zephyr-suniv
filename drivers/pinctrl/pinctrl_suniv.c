@@ -1,4 +1,8 @@
 /*
+ * Copyright (c) 2026 Evlers
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
  * Allwinner suniv PIO pinmux driver.
  *
  * The register layout is described by struct suniv_pio_hw_info, selected

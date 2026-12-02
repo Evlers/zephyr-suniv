@@ -2,9 +2,7 @@
  * Copyright (c) 2026 Yuzuki Tsuru
  *
  * SPDX-License-Identifier: Apache-2.0
- */
-
-/*
+ *
  * Allwinner suniv SD/MMC host controller (SMHC).
  *
  * The controller shifts commands and data through a 128-byte FIFO that is

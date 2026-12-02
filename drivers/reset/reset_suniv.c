@@ -1,4 +1,8 @@
 /*
+ * Copyright (c) 2026 Evlers
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
  * Allwinner suniv CCU reset line driver.
  *
  * A reset id encodes the CCU base index, the register offset within that CCU
