@@ -1,0 +1,6 @@
+board:
+  name: lichee_nano
+  full_name: Lichee Pi Nano (Allwinner F1C100s)
+  vendor: allwinner
+  socs:
+  - name: f1c100s

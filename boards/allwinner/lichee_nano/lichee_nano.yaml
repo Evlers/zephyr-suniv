@@ -1,0 +1,17 @@
+# Copyright (c) 2026 Evlers
+# SPDX-License-Identifier: Apache-2.0
+#
+# Lichee Pi Nano board metadata.
+
+identifier: lichee_nano
+name: Lichee Pi Nano (Allwinner F1C100s)
+type: mcu
+arch: arm
+toolchain:
+  - cross-compile
+  - zephyr
+ram: 32768
+flash: 0
+supported:
+  - serial
+vendor: allwinner

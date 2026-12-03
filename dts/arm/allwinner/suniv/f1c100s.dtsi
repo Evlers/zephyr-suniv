@@ -289,6 +289,18 @@
 			status = "disabled";
 		};
 
+		uart0: serial@1c25000 {
+			compatible = "ns16550";
+			reg = <0x01c25000 0x400>;
+			reg-shift = <2>;
+			clocks = <&cctl CLK_BUS_UART0>;
+			resets = <&rctl RST_BUS_UART0>;
+			current-speed = <115200>;
+			interrupts = <1 0>;
+			interrupt-parent = <&intc>;
+			status = "disabled";
+		};
+
 		uart1: serial@1c25400 {
 			compatible = "ns16550";
 			reg = <0x01c25400 0x400>;

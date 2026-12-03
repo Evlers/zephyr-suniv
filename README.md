@@ -19,28 +19,28 @@ implemented yet.
 | Board | SoC | Status |
 | --- | --- | --- |
 | `mangopi_r3` | F1C200s | verified |
-| future F1C100s board | F1C100s | planned |
+| `lichee_nano` | F1C100s | verified |
 
 ### Peripherals
 
 | Subsystem | F1C100s | F1C200s | Notes |
 | --- | --- | --- | --- |
-| UART / console | planned | verified | UART1 console |
-| INTC / exceptions | planned | verified | |
-| MMU / I-D cache | planned | verified | ARMv5 flat mapping |
-| Timer / system clock | planned | verified | timer0 tick, timer1 clocksource |
-| Counter | planned | verified | timer1 read-only, timer2 alarm |
-| Pinctrl | planned | verified | |
-| GPIO | planned | verified | PA-PF banks, PD/PE/PF interrupts |
-| Clock control / reset | planned | verified | |
-| SPI | planned | verified | SPI0/SPI1, manual CS |
-| DMA | planned | verified | NDMA 0-3 + DDMA 4-7, block lists |
-| SPI RX/TX/full-duplex DMA | planned | verified | NDMA |
-| SD/MMC | planned | verified | SDC0, 4-bit, IDMAC, 400 kHz / 25 MHz |
-| I2C | planned | verified | TWI0, IRQ + async callback, NS2009 @ 0x48, repeated START / NACK / timeout recovery |
-| Boot mailbox | planned | verified | SRAM 0x7fe0, `fel`, `bootinfo` |
-| USB device (MUSB) | planned | verified | Zephyr device-next UDC + UTMI PHY; HS 480 Mbit/s, CDC ACM, MSC RAM disk, HID vendor reports |
-| USB host (MUSB) | planned | prepared | Zephyr UHC PIO driver, host MSC (BOT/SCSI) class and read-only FAT sample; host-mode entry verified, U-disk test pending |
+| UART / console | verified | verified | 16550-compatible UART0/UART1 |
+| INTC / exceptions | verified | verified | |
+| MMU / I-D cache | verified | verified | ARMv5 flat mapping |
+| Timer / system clock | verified | verified | timer0 tick, timer1 clocksource |
+| Counter | verified | verified | timer1 read-only, timer2 alarm |
+| Pinctrl | verified | verified | |
+| GPIO | verified | verified | PA-PF banks, PD/PE/PF interrupts |
+| Clock control / reset | verified | verified | |
+| SPI | verified | verified | SPI0/SPI1, manual CS |
+| DMA | verified | verified | NDMA 0-3 + DDMA 4-7, block lists |
+| SPI RX/TX/full-duplex DMA | verified | verified | NDMA |
+| SD/MMC | verified | verified | SDC0, 4-bit, IDMAC, 400 kHz / 25 MHz |
+| I2C | verified | verified | TWI0, IRQ + async callback, repeated START / NACK / timeout recovery |
+| Boot mailbox | verified | verified | SRAM 0x7fe0, `fel`, `bootinfo` |
+| USB device (MUSB) | verified | verified | Zephyr device-next UDC + UTMI PHY; HS 480 Mbit/s, CDC ACM, MSC RAM disk, HID vendor reports |
+| USB host (MUSB) | prepared | prepared | Zephyr UHC PIO driver, host MSC (BOT/SCSI) class |
 
 Blocks without a driver yet are listed below.
 
@@ -63,30 +63,24 @@ expose every interface.
 
 ```text
 zephyr-suniv/
-├── zephyr/module.yml
-├── boards/allwinner/
-├── soc/allwinner/suniv/
-│   ├── soc.yml
-│   ├── Kconfig.soc
-│   ├── Kconfig.defconfig
-│   ├── soc.c
-│   ├── soc.h
-│   └── pinctrl_soc.h
-├── drivers/
+├── zephyr/module.yml          # Zephyr module roots (board/soc/dts)
+├── boards/allwinner/          # board definitions
+├── soc/allwinner/suniv/       # SoC common code and Kconfig
+│   ├── soc.yml                # SoC metadata
+│   ├── Kconfig.soc            # SoC feature symbols
+│   ├── Kconfig.defconfig      # SoC defaults
+│   ├── soc.c                  # early SoC initialization
+│   ├── soc.h                  # SoC interface
+│   └── pinctrl_soc.h          # pinctrl definitions
+├── drivers/                   # peripheral drivers by class
 ├── dts/
 │   ├── arm/allwinner/suniv/
-│   │   ├── f1c100s.dtsi
-│   │   └── f1c200s.dtsi
-│   └── bindings/
-├── include/zephyr/dt-bindings/
-└── patches/arm9/
+│   │   ├── f1c100s.dtsi       # common F1C100s/F1C200s SoC
+│   │   └── f1c200s.dtsi       # F1C200s 64 MiB DRAM override
+│   └── bindings/              # devicetree bindings
+├── include/zephyr/dt-bindings/ # public DT macros
+└── patches/arm9/              # ARM9 patch series for Zephyr v4.5
 ```
-
-- `soc/allwinner/suniv/` is the series-level common code;
-- `f1c100s.dtsi` describes the common SoC and 32 MiB DRAM;
-- `f1c200s.dtsi` only overrides the F1C200s 64 MiB DRAM;
-- `boards/allwinner/mangopi_r3/` is the MangoPi R3 board;
-- `patches/arm9/` contains the ARM9 patch series needed by Zephyr v4.5.
 
 ## Module
 
@@ -104,10 +98,11 @@ build:
     dts_root: .
 ```
 
-Board build target:
+Board build targets:
 
 ```text
 mangopi_r3
+lichee_nano
 ```
 
 Future F1C100s boards go under `boards/allwinner/<board>/` and select

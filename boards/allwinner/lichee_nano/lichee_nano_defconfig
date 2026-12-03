@@ -1,0 +1,40 @@
+# Lichee Pi Nano / F1C100s minimal console and tick.
+CONFIG_SOC_F1C100S=y
+
+# DT-based pinmux, bus clock gates and reset lines for the peripheral drivers.
+# Timer1/timer2 are exposed as counter devices (timer1 read-only clocksource).
+CONFIG_PINCTRL=y
+CONFIG_CLOCK_CONTROL=y
+CONFIG_RESET=y
+CONFIG_COUNTER=y
+
+CONFIG_CONSOLE=y
+CONFIG_UART_CONSOLE=y
+CONFIG_SERIAL=y
+CONFIG_UART_NS16550=y
+CONFIG_PRINTK=y
+
+CONFIG_XIP=n
+CONFIG_SYS_CLOCK_TICKS_PER_SEC=100
+
+# Flat ARMv5 MMU + I/D caches.
+CONFIG_ARMV5_FLAT_MMU=y
+CONFIG_CACHE_MANAGEMENT=y
+
+CONFIG_MAIN_STACK_SIZE=4096
+CONFIG_HEAP_MEM_POOL_SIZE=32768
+
+CONFIG_LOG=n
+CONFIG_DEBUG=n
+
+# Interrupt-driven shell on UART1 and watchdog reboot for every app.
+CONFIG_SHELL=y
+CONFIG_SHELL_BACKEND_SERIAL=y
+CONFIG_UART_INTERRUPT_DRIVEN=y
+CONFIG_REBOOT=y
+
+# Peripherals are opt-in in each app's prj.conf; keep the base image small.
+CONFIG_SPI=n
+CONFIG_SPI_SUNIV=n
+CONFIG_FLASH=n
+CONFIG_SPI_NOR=n

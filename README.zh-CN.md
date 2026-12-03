@@ -17,28 +17,28 @@ Allwinner **suniv** 系列（F1C100s / F1C200s，ARM926EJ-S，ARMv5TEJ）的
 | 板级 | SoC | 状态 |
 | --- | --- | --- |
 | `mangopi_r3` | F1C200s | verified |
-| 后续 F1C100s 板 | F1C100s | planned |
+| `lichee_nano` | F1C100s | verified |
 
 ### 外设
 
 | 子系统 | F1C100s | F1C200s | 说明 |
 | --- | --- | --- | --- |
-| UART / console | planned | verified | UART1 控制台 |
-| INTC / 异常 | planned | verified | |
-| MMU / I-D cache | planned | verified | ARMv5 flat mapping |
-| Timer / system clock | planned | verified | timer0 tick，timer1 clocksource |
-| Counter | planned | verified | timer1 只读，timer2 alarm |
-| Pinctrl | planned | verified | |
-| GPIO | planned | verified | PA-PF bank，PD/PE/PF 中断 |
-| Clock control / reset | planned | verified | |
-| SPI | planned | verified | SPI0/SPI1，手动 CS |
-| DMA | planned | verified | NDMA 0-3 + DDMA 4-7，block list |
-| SPI RX/TX/全双工 DMA | planned | verified | NDMA |
-| I2C | planned | verified | TWI0，中断 + 异步回调，NS2009 @ 0x48，重复 START / NACK / 超时恢复 |
-| SD/MMC | planned | verified | SDC0，4-bit，IDMAC，400 kHz / 25 MHz |
-| Boot mailbox | planned | verified | SRAM 0x7fe0，`fel`，`bootinfo` |
-| USB device (MUSB) | planned | verified | Zephyr device-next UDC + UTMI PHY；HS 480 Mbit/s、CDC ACM、MSC RAM disk、HID 自定义报告 |
-| USB host (MUSB) | planned | prepared | Zephyr UHC PIO 驱动、Host MSC (BOT/SCSI) 类与只读 FAT 示例；host 模式进入已验证，U 盘待测 |
+| UART / console | verified | verified | 16550 兼容 UART0/UART1 |
+| INTC / 异常 | verified | verified | |
+| MMU / I-D cache | verified | verified | ARMv5 flat mapping |
+| Timer / system clock | verified | verified | timer0 tick，timer1 clocksource |
+| Counter | verified | verified | timer1 只读，timer2 alarm |
+| Pinctrl | verified | verified | |
+| GPIO | verified | verified | PA-PF bank，PD/PE/PF 中断 |
+| Clock control / reset | verified | verified | |
+| SPI | verified | verified | SPI0/SPI1，手动 CS |
+| DMA | verified | verified | NDMA 0-3 + DDMA 4-7，block list |
+| SPI RX/TX/全双工 DMA | verified | verified | NDMA |
+| SD/MMC | verified | verified | SDC0，4-bit，IDMAC，400 kHz / 25 MHz |
+| I2C | verified | verified | TWI0，中断 + 异步回调，重复 START / NACK / 超时恢复 |
+| Boot mailbox | verified | verified | SRAM 0x7fe0，`fel`，`bootinfo` |
+| USB device (MUSB) | verified | verified | Zephyr device-next UDC + UTMI PHY；HS 480 Mbit/s、CDC ACM、MSC RAM disk、HID 自定义报告 |
+| USB host (MUSB) | prepared | prepared | Zephyr UHC PIO 驱动、Host MSC (BOT/SCSI) 类 |
 
 还没有驱动的模块见下表。
 
@@ -60,30 +60,24 @@ MangoPi R3 不一定引出所有接口。
 
 ```text
 zephyr-suniv/
-├── zephyr/module.yml
-├── boards/allwinner/
-├── soc/allwinner/suniv/
-│   ├── soc.yml
-│   ├── Kconfig.soc
-│   ├── Kconfig.defconfig
-│   ├── soc.c
-│   ├── soc.h
-│   └── pinctrl_soc.h
-├── drivers/
+├── zephyr/module.yml          # Zephyr module 根目录（board/soc/dts）
+├── boards/allwinner/          # 板级定义
+├── soc/allwinner/suniv/       # SoC 公共代码和 Kconfig
+│   ├── soc.yml                # SoC 元数据
+│   ├── Kconfig.soc            # SoC 功能配置
+│   ├── Kconfig.defconfig      # SoC 默认配置
+│   ├── soc.c                  # SoC 早期初始化
+│   ├── soc.h                  # SoC 接口
+│   └── pinctrl_soc.h          # pinctrl 定义
+├── drivers/                   # 按外设类别划分的驱动
 ├── dts/
 │   ├── arm/allwinner/suniv/
-│   │   ├── f1c100s.dtsi
-│   │   └── f1c200s.dtsi
-│   └── bindings/
-├── include/zephyr/dt-bindings/
-└── patches/arm9/
+│   │   ├── f1c100s.dtsi       # 公共 F1C100s/F1C200s SoC
+│   │   └── f1c200s.dtsi       # F1C200s 64 MiB DRAM 覆盖
+│   └── bindings/              # devicetree binding
+├── include/zephyr/dt-bindings/ # 公共 DT 宏
+└── patches/arm9/              # Zephyr v4.5 的 ARM9 补丁系列
 ```
-
-- `soc/allwinner/suniv/` 是 series 级公共代码；
-- `f1c100s.dtsi` 描述公共 SoC 和 32 MiB DRAM；
-- `f1c200s.dtsi` 只覆盖 F1C200s 的 64 MiB DRAM；
-- `boards/allwinner/mangopi_r3/` 是 MangoPi R3 板级配置；
-- `patches/arm9/` 是 Zephyr v4.5 所需的 ARM9 补丁系列。
 
 ## 模块
 
@@ -105,6 +99,7 @@ build:
 
 ```text
 mangopi_r3
+lichee_nano
 ```
 
 后续 F1C100s 板在 `boards/allwinner/<board>/` 下增加，板级 `defconfig` 选择

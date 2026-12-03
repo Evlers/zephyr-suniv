@@ -1,0 +1,154 @@
+/*
+ * Copyright (c) 2026 Evlers
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Lichee Pi Nano (Allwinner F1C100s) board devicetree.
+ *
+ * The standard Nano debug header exposes UART0 on PE0/PE1 and is the
+ * default console. The UART1 PA2/PA3 group is described for boards that
+ * route the console there, but it is disabled by default.
+ */
+
+/dts-v1/;
+
+#include <allwinner/suniv/f1c100s.dtsi>
+#include <zephyr/dt-bindings/pinctrl/allwinner-pinctrl.h>
+
+/ {
+	model = "Lichee Pi Nano (Allwinner F1C100s)";
+	compatible = "licheepi,licheepi-nano", "allwinner,suniv-f1c100s";
+
+	aliases {
+		serial0 = &uart0;
+		serial1 = &uart1;
+		sdhc0 = &mmc0;
+	};
+
+	chosen {
+		zephyr,console = &uart0;
+		zephyr,shell-uart = &uart0;
+		zephyr,sram = &dram;
+		zephyr,flash-controller = &flash0;
+	};
+};
+
+&pio {
+	/* Standard Lichee Nano UART0 header: PE0 (RX) / PE1 (TX), mux 5. */
+	uart0_pins: uart0-pins {
+		uart0_rx {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PE, 0, 5)>;
+			bias-pull-up;
+		};
+		uart0_tx {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PE, 1, 5)>;
+		};
+	};
+
+	/* UART1 on PA2 (RX) / PA3 (TX), mux 5. */
+	uart1_pins: uart1-pins {
+		uart1_rx {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PA, 2, 5)>;
+			bias-pull-up;
+		};
+		uart1_tx {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PA, 3, 5)>;
+		};
+	};
+
+	/* SPI0 on PC0/PC1/PC2/PC3, mux function 2. */
+	spi0_pins: spi0-pins {
+		spi0_data {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PC, 0, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PC, 3, 2)>;
+			bias-disable;
+			allwinner,drive-level = <2>;
+		};
+		spi0_miso {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PC, 2, 2)>;
+			bias-pull-up;
+			allwinner,drive-level = <2>;
+		};
+		spi0_cs {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PC, 1, 2)>;
+			bias-pull-up;
+			allwinner,drive-level = <2>;
+		};
+	};
+
+	/* SDC0 on PF0..PF5, mux function 2. */
+	mmc0_pins: mmc0-pins {
+		mmc0_clk {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PF, 2, 2)>;
+			bias-disable;
+			allwinner,drive-level = <2>;
+		};
+		mmc0_cmd_data {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PF, 3, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PF, 1, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PF, 0, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PF, 5, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PF, 4, 2)>;
+			bias-pull-up;
+			allwinner,drive-level = <2>;
+		};
+	};
+};
+
+&uart0 {
+	pinctrl-0 = <&uart0_pins>;
+	pinctrl-names = "default";
+	status = "okay";
+};
+
+&uart1 {
+	pinctrl-0 = <&uart1_pins>;
+	pinctrl-names = "default";
+	status = "disabled";
+};
+
+&mmc0 {
+	status = "okay";
+	pinctrl-0 = <&mmc0_pins>;
+	pinctrl-names = "default";
+	bus-width = <4>;
+	min-bus-freq = <400000>;
+	max-bus-freq = <50000000>;
+	power-delay-ms = <10>;
+
+	sdmmc {
+		compatible = "zephyr,sdmmc-disk";
+		disk-name = "SD";
+		status = "okay";
+	};
+};
+
+&spi0 {
+	status = "okay";
+	pinctrl-0 = <&spi0_pins>;
+	pinctrl-names = "default";
+
+	/* 16 MiB SPI NOR; SFDP runtime discovery reads the real geometry. */
+	flash0: flash@0 {
+		compatible = "jedec,spi-nor";
+		reg = <0>;
+		spi-max-frequency = <50000000>;
+		status = "okay";
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			/*
+			 * 0x000000-0x00ffff: bootloader
+			 * 0x100000-0x8fffff: application image
+			 * 0x900000-0xffffff: storage
+			 */
+			storage_partition: partition@900000 {
+				label = "storage";
+				reg = <0x900000 0x700000>;
+			};
+		};
+	};
+};
