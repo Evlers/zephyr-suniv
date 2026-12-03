@@ -31,6 +31,7 @@ LOG_MODULE_REGISTER(usb_phy_suniv, CONFIG_USB_PHY_SUNIV_LOG_LEVEL);
 /* PHY glue registers, relative to the PHY node (0x01c13400). */
 #define PHY_ISCR		0x00U
 #define PHY_CSR			0x10U
+#define PHY_SQUELCH_DETECT	0x3cU
 
 #define ISCR_DPDM_PULLUP_EN	BIT(16)
 #define ISCR_ID_PULLUP_EN	BIT(17)
@@ -38,6 +39,7 @@ LOG_MODULE_REGISTER(usb_phy_suniv, CONFIG_USB_PHY_SUNIV_LOG_LEVEL);
 #define ISCR_FORCE_ID_DEVICE	(0x3U << 14)
 #define ISCR_FORCE_ID_HOST	(0x2U << 14)
 #define ISCR_FORCE_VBUS_MASK	(0x3U << 12)
+#define ISCR_FORCE_VBUS_LOW	(0x2U << 12)
 #define ISCR_FORCE_VBUS_VALID	(0x3U << 12)
 #define ISCR_VBUS_VALID_SRC	(0x3U << 10)
 /* VBUS/ID/DPDM change flags are write-one-to-clear. */
@@ -219,6 +221,66 @@ void suniv_usb_phy_disconnect(const struct device *dev)
 		iscr &= ~ISCR_DPDM_PULLUP_EN;
 		sys_write32(iscr, cfg->regs + PHY_ISCR);
 	}
+
+	k_mutex_unlock(&data->lock);
+}
+
+int suniv_usb_phy_restore_host(const struct device *dev)
+{
+	const struct usb_phy_suniv_config *cfg = dev->config;
+	struct usb_phy_suniv_data *data = dev->data;
+	uint32_t iscr;
+	int ret = 0;
+
+	k_mutex_lock(&data->lock, K_FOREVER);
+
+	if (!data->in_use || data->role != SUNIV_USB_PHY_HOST) {
+		ret = -EPERM;
+		goto out;
+	}
+
+	/*
+	 * Re-assert the forced host ID and generate a VBUS rise. The OTG
+	 * state machine only leaves B_IDLE when it sees a new VBUS session;
+	 * writing the same valid level again is not enough. Keep the ID force
+	 * at the host level throughout - toggling it makes the SIE drop the
+	 * host session.
+	 */
+	iscr = sys_read32(cfg->regs + PHY_ISCR);
+	iscr &= ~(ISCR_CHANGE_FLAGS | ISCR_FORCE_ID_MASK |
+		  ISCR_FORCE_VBUS_MASK);
+	iscr |= ISCR_FORCE_ID_HOST | ISCR_FORCE_VBUS_LOW;
+	sys_write32(iscr, cfg->regs + PHY_ISCR);
+	k_msleep(10);
+
+	iscr = sys_read32(cfg->regs + PHY_ISCR);
+	iscr &= ~(ISCR_CHANGE_FLAGS | ISCR_FORCE_VBUS_MASK);
+	iscr |= ISCR_FORCE_VBUS_VALID;
+	sys_write32(iscr, cfg->regs + PHY_ISCR);
+
+	iscr = sys_read32(cfg->regs + PHY_ISCR);
+	iscr &= ~ISCR_CHANGE_FLAGS;
+	iscr |= ISCR_ID_PULLUP_EN | ISCR_VBUS_VALID_SRC;
+	sys_write32(iscr, cfg->regs + PHY_ISCR);
+
+out:
+	k_mutex_unlock(&data->lock);
+	return ret;
+}
+
+void suniv_usb_phy_set_squelch_detect(const struct device *dev, bool enabled)
+{
+	const struct usb_phy_suniv_config *cfg = dev->config;
+	struct usb_phy_suniv_data *data = dev->data;
+
+	k_mutex_lock(&data->lock, K_FOREVER);
+
+	/*
+	 * The PHY register field is active low: 0 enables squelch detection
+	 * and 2 disables it. Linux's sunxi MUSB glue uses this sequence around
+	 * the root-port reset.
+	 */
+	usb_phy_write(cfg->regs, PHY_SQUELCH_DETECT, enabled ? 0U : 2U, 2);
 
 	k_mutex_unlock(&data->lock);
 }

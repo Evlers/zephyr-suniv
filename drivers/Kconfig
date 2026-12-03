@@ -317,6 +317,18 @@ config UHC_MUSB_SUNIV
 
 if UHC_MUSB_SUNIV
 
+config UHC_MUSB_SUNIV_SESSION_WATCHDOG
+	bool "Periodic host session watchdog"
+	default n
+	help
+	  Periodically check DEVCTL and rebuild the host session if the OTG
+	  state machine has fallen back to B_IDLE without an interrupt. This
+	  is a software fallback for boards where the USB ID/VBUS pins are
+	  not wired and the forced A-device session can be lost silently.
+	  With this disabled, recovery relies on the VBUSERROR interrupt
+	  (Linux-style SESSION re-arm with three retries) and on CONNECT
+	  handling.
+
 config UHC_MUSB_SUNIV_FIFO_RAM_SIZE
 	int "USB host FIFO RAM budget in bytes"
 	default 2048
