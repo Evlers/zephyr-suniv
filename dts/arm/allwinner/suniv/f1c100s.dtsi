@@ -289,6 +289,12 @@
 			status = "disabled";
 		};
 
+		wdt0: watchdog@1c20ca0 {
+			compatible = "allwinner,suniv-wdt";
+			reg = <0x01c20ca0 0x20>;
+			status = "okay";
+		};
+
 		uart0: serial@1c25000 {
 			compatible = "ns16550";
 			reg = <0x01c25000 0x400>;

@@ -89,6 +89,26 @@ config TIMER_SUNIV
 	  timer1 as the free-running cycle counter. Selected automatically
 	  when the devicetree provides an allwinner,suniv-timer node.
 
+menuconfig WDT_SUNIV
+	bool "Allwinner suniv watchdog"
+	default y
+	depends on WATCHDOG
+	depends on DT_HAS_ALLWINNER_SUNIV_WDT_ENABLED
+	select HAS_WDT_DISABLE_AT_BOOT
+	help
+	  Single-channel Allwinner suniv watchdog in SoC-reset mode. The
+	  hardware supports 1/2/3/4/5/6/8/10/12/14/16 s intervals; code 0 is
+	  the shortest reset interval used by sys_arch_reboot(). There is no
+	  feed window, callback stage or pause option.
+
+if WDT_SUNIV
+
+config WDT_SUNIV_INIT_PRIORITY
+	int "Allwinner suniv watchdog init priority"
+	default 80
+
+endif # WDT_SUNIV
+
 config COUNTER_SUNIV
 	bool "Allwinner suniv timer channel counter"
 	default y

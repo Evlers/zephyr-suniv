@@ -1,0 +1,12 @@
+# Copyright (c) 2026 Evlers
+# SPDX-License-Identifier: Apache-2.0
+
+description: Allwinner suniv watchdog
+
+compatible: "allwinner,suniv-wdt"
+
+include: base.yaml
+
+properties:
+  reg:
+    required: true
