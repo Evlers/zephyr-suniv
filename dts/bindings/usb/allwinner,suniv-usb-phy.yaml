@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 description: |
-  Allwinner suniv USB 2.0 UTMI PHY glue. Only USB_DP/USB_DM are routed to
-  the SoC on the MangoPi R3; the ID pin and VBUS comparator are not wired,
-  so the PHY must be forced into the B-device role by software.
+  Allwinner suniv USB 2.0 UTMI PHY glue.  A board may route only
+  USB_DP/USB_DM to the SoC; when the ID pin and VBUS comparator are not
+  wired, the PHY is forced into the A- or B-device role by software.
 
 compatible: "allwinner,suniv-usb-phy"
 
