@@ -23,7 +23,13 @@
 #include <zephyr/sys/util.h>
 
 #define CCU_PLL_CPU_REG     0x000U
+#define CCU_PLL_AUDIO_REG   0x008U
+#define CCU_PLL_VIDEO_REG   0x010U
 #define CCU_PLL_PERIPH_REG  0x028U
+#define CCU_DEBE_CLK_REG    0x104U
+#define CCU_DEFE_CLK_REG    0x10cU
+#define CCU_TCON_CLK_REG    0x118U
+#define CCU_CODEC_CLK_REG   0x140U
 #define CCU_CPU_CLK_SRC_REG 0x050U
 #define CCU_AHB_APB_CFG_REG 0x054U
 #define CCU_SDMMC0_CLK_REG  0x088U
@@ -74,6 +80,103 @@ static bool ccu_cctl_is_sdmmc(uint32_t reg)
 	return reg == CCU_SDMMC0_CLK_REG || reg == CCU_SDMMC1_CLK_REG;
 }
 
+static bool ccu_cctl_is_rate_only(uint32_t id)
+{
+	return ALLWINNER_CCU_ID_BIT(id) == ALLWINNER_CCU_BIT_RATE;
+}
+
+static uint32_t ccu_cctl_pll_audio_rate(uint32_t base)
+{
+	uint32_t reg = sys_read32(base + CCU_PLL_AUDIO_REG);
+	uint32_t n = FIELD_GET(GENMASK(14, 8), reg) + 1U;
+	uint32_t m = FIELD_GET(GENMASK(4, 0), reg) + 1U;
+
+	return (uint32_t)((uint64_t)ALLWINNER_CCU_HOSC_RATE * n * 2U / m);
+}
+
+static uint32_t ccu_cctl_pll_video_rate(uint32_t base)
+{
+	uint32_t reg = sys_read32(base + CCU_PLL_VIDEO_REG);
+	uint32_t n = FIELD_GET(GENMASK(14, 8), reg) + 1U;
+	uint32_t m = FIELD_GET(GENMASK(3, 0), reg) + 1U;
+
+	return (uint32_t)ALLWINNER_CCU_HOSC_RATE * n / m;
+}
+
+static int ccu_cctl_set_pll(uint32_t base, uint32_t reg_off, uint32_t rate,
+			    bool audio)
+{
+	uint32_t best_n = 0U, best_m = 0U;
+	uint64_t best_err = UINT64_MAX;
+	uint32_t max_n = audio ? 128U : 128U;
+	uint32_t max_m = audio ? 32U : 16U;
+
+	if (rate == 0U) {
+		sys_clear_bit(base + reg_off, 31);
+		return 0;
+	}
+
+	for (uint32_t n = 1U; n <= max_n; n++) {
+		for (uint32_t m = 1U; m <= max_m; m++) {
+			uint64_t out = audio ?
+				((uint64_t)ALLWINNER_CCU_HOSC_RATE * n * 2U) / m :
+				((uint64_t)ALLWINNER_CCU_HOSC_RATE * n) / m;
+			uint64_t err = out > rate ? out - rate : rate - out;
+
+			if (err < best_err) {
+				best_err = err;
+				best_n = n;
+				best_m = m;
+			}
+		}
+	}
+	if (best_n == 0U) {
+		return -EINVAL;
+	}
+
+	sys_clear_bit(base + reg_off, 31);
+	if (audio) {
+		sys_write32(BIT(31) | ((best_n - 1U) << 8) | (best_m - 1U),
+			    base + reg_off);
+	} else {
+		sys_write32(BIT(31) | BIT(24) | ((best_n - 1U) << 8) |
+			    (best_m - 1U), base + reg_off);
+	}
+
+	for (uint32_t i = 0U; i < 1000U; i++) {
+		if ((sys_read32(base + reg_off) & BIT(28)) != 0U) {
+			return 0;
+		}
+		k_busy_wait(10);
+	}
+	return -ETIMEDOUT;
+}
+
+static int ccu_cctl_set_display_clk(uint32_t base, uint32_t reg_off,
+				    uint32_t rate)
+{
+	uint32_t pll;
+	uint32_t div;
+	uint32_t reg;
+
+	if (rate == 0U) {
+		return -EINVAL;
+	}
+	pll = ccu_cctl_pll_video_rate(base);
+	div = DIV_ROUND_CLOSEST(pll, rate);
+	if (div == 0U || div > 16U) {
+		return -EINVAL;
+	}
+	reg = sys_read32(base + reg_off);
+	reg &= ~BIT(31);
+	sys_write32(reg, base + reg_off);
+	reg &= ~(GENMASK(26, 24) | GENMASK(3, 0));
+	reg |= FIELD_PREP(GENMASK(3, 0), div - 1U);
+	reg |= BIT(31);
+	sys_write32(reg, base + reg_off);
+	return 0;
+}
+
 static int ccu_cctl_on(const struct device *dev, clock_control_subsys_t sys)
 {
 	const struct ccu_cctl_config *config = dev->config;
@@ -84,7 +187,7 @@ static int ccu_cctl_on(const struct device *dev, clock_control_subsys_t sys)
 	if (base_idx >= config->n_bases) {
 		return -EINVAL;
 	}
-	if (ccu_cctl_is_cpu(id)) {
+	if (ccu_cctl_is_cpu(id) || ccu_cctl_is_rate_only(id)) {
 		return 0;
 	}
 
@@ -106,7 +209,7 @@ static int ccu_cctl_off(const struct device *dev, clock_control_subsys_t sys)
 	if (base_idx >= config->n_bases) {
 		return -EINVAL;
 	}
-	if (ccu_cctl_is_cpu(id)) {
+	if (ccu_cctl_is_cpu(id) || ccu_cctl_is_rate_only(id)) {
 		return 0;
 	}
 
@@ -128,7 +231,7 @@ static enum clock_control_status ccu_cctl_get_status(const struct device *dev,
 	if (base_idx >= config->n_bases) {
 		return CLOCK_CONTROL_STATUS_UNKNOWN;
 	}
-	if (ccu_cctl_is_cpu(id)) {
+	if (ccu_cctl_is_cpu(id) || ccu_cctl_is_rate_only(id)) {
 		return CLOCK_CONTROL_STATUS_ON;
 	}
 
@@ -256,6 +359,30 @@ static int ccu_cctl_get_rate(const struct device *dev,
 		*rate = ccu_cctl_ahb_rate(config->bases[base_idx]);
 		return 0;
 	}
+	if (reg == CCU_PLL_AUDIO_REG) {
+		*rate = ccu_cctl_pll_audio_rate(config->bases[base_idx]);
+		return 0;
+	}
+	if (reg == CCU_PLL_VIDEO_REG) {
+		*rate = ccu_cctl_pll_video_rate(config->bases[base_idx]);
+		return 0;
+	}
+	if (reg == CCU_DEBE_CLK_REG || reg == CCU_DEFE_CLK_REG) {
+		uint32_t base = config->bases[base_idx];
+		uint32_t value = sys_read32(base + reg);
+		uint32_t div = FIELD_GET(GENMASK(3, 0), value) + 1U;
+
+		*rate = ccu_cctl_pll_video_rate(base) / div;
+		return 0;
+	}
+	if (reg == CCU_TCON_CLK_REG) {
+		*rate = ccu_cctl_pll_video_rate(config->bases[base_idx]);
+		return 0;
+	}
+	if (reg == CCU_CODEC_CLK_REG) {
+		*rate = ccu_cctl_pll_audio_rate(config->bases[base_idx]);
+		return 0;
+	}
 
 	return -ENOTSUP;
 }
@@ -272,7 +399,30 @@ static int ccu_cctl_set_rate(const struct device *dev,
 	uint32_t hz = (uint32_t)(uintptr_t)rate;
 	uint32_t src_hz, src_sel, div, n, out_dly, sample_dly;
 
-	if (base_idx >= config->n_bases || !ccu_cctl_is_sdmmc(reg)) {
+	if (base_idx >= config->n_bases) {
+		return -EINVAL;
+	}
+	if (reg == CCU_PLL_AUDIO_REG) {
+		return ccu_cctl_set_pll(config->bases[base_idx], reg, hz, true);
+	}
+	if (reg == CCU_PLL_VIDEO_REG) {
+		return ccu_cctl_set_pll(config->bases[base_idx], reg, hz, false);
+	}
+	if (reg == CCU_DEBE_CLK_REG || reg == CCU_DEFE_CLK_REG) {
+		return ccu_cctl_set_display_clk(config->bases[base_idx], reg, hz);
+	}
+	if (reg == CCU_TCON_CLK_REG) {
+		K_SPINLOCK(&data->lock) {
+			uint32_t base = config->bases[base_idx];
+			uint32_t value = sys_read32(base + reg);
+
+			value &= ~GENMASK(26, 24);
+			value |= BIT(31);
+			sys_write32(value, base + reg);
+		}
+		return 0;
+	}
+	if (!ccu_cctl_is_sdmmc(reg)) {
 		return -ENOTSUP;
 	}
 	if (hz == 0U || hz > CCU_SDMMC_MAX_RATE) {
