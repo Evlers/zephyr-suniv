@@ -11,8 +11,8 @@ ARM9 patch series.
 ## Support
 
 Status: `verified` means tested on hardware; `implemented` means code is
-present but the current variant has not been verified; `planned` means not
-implemented yet.
+present but not yet verified on hardware; `planned` means not implemented
+yet.
 
 ### SoCs and boards
 
@@ -23,41 +23,43 @@ implemented yet.
 
 ### Peripherals
 
-| Subsystem | F1C100s | F1C200s | Notes |
-| --- | --- | --- | --- |
-| UART / console | verified | verified | 16550-compatible UART0/UART1 |
-| INTC / exceptions | verified | verified | |
-| MMU / I-D cache | verified | verified | ARMv5 flat mapping |
-| Timer / system clock | verified | verified | timer0 tick, timer1 clocksource |
-| Counter | verified | verified | timer1 read-only, timer2 alarm |
-| Pinctrl | verified | verified | |
-| GPIO | verified | verified | PA-PF banks, PD/PE/PF interrupts |
-| Clock control / reset | verified | verified | |
-| SPI | verified | verified | SPI0/SPI1, manual CS |
-| DMA | verified | verified | NDMA 0-3 + DDMA 4-7, block lists |
-| SPI RX/TX/full-duplex DMA | verified | verified | NDMA |
-| SD/MMC | verified | verified | SDC0, 4-bit, IDMAC, 400 kHz / 25 MHz |
-| I2C | verified | verified | TWI0, IRQ + async callback, repeated START / NACK / timeout recovery |
-| Boot mailbox | verified | verified | SRAM 0x7fe0, `fel`, `bootinfo` |
-| USB device (MUSB) | verified | verified | Zephyr device-next UDC + UTMI PHY; HS 480 Mbit/s, CDC ACM, MSC RAM disk, HID vendor reports |
-| USB host (MUSB) | prepared | prepared | Zephyr UHC PIO driver, host MSC (BOT/SCSI) class |
+| Subsystem | Status | Notes |
+| --- | --- | --- |
+| UART / console | verified | 16550-compatible UART0/UART1 |
+| INTC / exceptions | verified | |
+| MMU / I-D cache | verified | ARMv5 flat mapping |
+| Timer / system clock | verified | timer0 tick, timer1 clocksource |
+| Counter | verified | timer1 read-only, timer2 alarm |
+| Pinctrl | verified | |
+| GPIO | verified | PA-PF banks, PD/PE/PF interrupts |
+| Clock control / reset | verified | |
+| SPI | verified | SPI0/SPI1, manual CS |
+| DMA | verified | NDMA 0-3 + DDMA 4-7, block lists |
+| SPI RX/TX/full-duplex DMA | verified | NDMA |
+| SD/MMC | verified | SDC0, 4-bit, IDMAC, 400 kHz / 25 MHz |
+| I2C | verified | TWI0, IRQ + async callback, repeated START / NACK / timeout recovery |
+| PWM | verified | Two-channel PWM |
+| RGB display | verified | DEBE/TCON0 RGB, VSYNC double buffer; visual/blanking/DEBE-timeout/DDMA4 tested, scope/long-run checks remain |
+| Audio codec | verified | Internal DAC/ADC, NDMA playback/capture; DMA, ADC and volume/mute tested, acoustic details remain |
+| Watchdog | verified | WDT, 1..16 s, SoC reset |
+| Boot mailbox | verified | SRAM 0x7fe0, `fel`, `bootinfo` |
+| USB device (MUSB) | verified | Zephyr device-next UDC + UTMI PHY; HS 480 Mbit/s, CDC ACM, MSC RAM disk, HID vendor reports |
+| USB host (MUSB) | verified | Zephyr UHC PIO driver, host MSC (BOT/SCSI) class; HS U-disk, read-only FAT32, hot-plug recovery |
 
 Blocks without a driver yet are listed below.
 
 ### Not yet implemented
 
-These SoC blocks do not have a driver in this repository yet; they are not
-implemented for either variant. The MangoPi R3 board does not necessarily
-expose every interface.
+These SoC blocks do not have a driver in this repository yet.
 
 | Block | Peripherals | Notes |
 | --- | --- | --- |
-| Display | Display Engine (DEBE/DEFE), TCON, LCD RGB/i8080, TV CVBS output | next driver milestone |
+| Display extras | i8080, TV CVBS output, DE scaling/write-back | RGB DEBE/TCON0 verified; these variants remain |
 | Video input | CSI, CVBS/TVD | |
 | Video codec | H.264/MPEG/JPEG decoder, MJPEG/JPEG encoder | |
-| Audio | Audio codec, I2S/PCM, OWA/S/PDIF | next driver milestone |
+| Audio extras | I2S/PCM, OWA/S/PDIF | internal codec verified; these remain |
 | Input | KEYADC, touch panel (TP), CIR receiver | |
-| Other | PWM, watchdog (WDT API), smart card (RSBTM) | WDT registers are used by the reboot path only |
+| Other | smart card (RSBTM) | |
 
 ## Layout
 

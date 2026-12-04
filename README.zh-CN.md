@@ -9,8 +9,8 @@ Allwinner **suniv** 系列（F1C100s / F1C200s，ARM926EJ-S，ARMv5TEJ）的
 
 ## 支持情况
 
-状态说明：`verified` 表示已在硬件验证；`implemented` 表示代码已实现但当前
-变体尚未验证；`planned` 表示尚未实现。
+状态说明：`verified` 表示已在硬件验证；`implemented` 表示代码已实现但尚未
+在硬件验证；`planned` 表示尚未实现。
 
 ### SoC 和板级
 
@@ -21,40 +21,43 @@ Allwinner **suniv** 系列（F1C100s / F1C200s，ARM926EJ-S，ARMv5TEJ）的
 
 ### 外设
 
-| 子系统 | F1C100s | F1C200s | 说明 |
-| --- | --- | --- | --- |
-| UART / console | verified | verified | 16550 兼容 UART0/UART1 |
-| INTC / 异常 | verified | verified | |
-| MMU / I-D cache | verified | verified | ARMv5 flat mapping |
-| Timer / system clock | verified | verified | timer0 tick，timer1 clocksource |
-| Counter | verified | verified | timer1 只读，timer2 alarm |
-| Pinctrl | verified | verified | |
-| GPIO | verified | verified | PA-PF bank，PD/PE/PF 中断 |
-| Clock control / reset | verified | verified | |
-| SPI | verified | verified | SPI0/SPI1，手动 CS |
-| DMA | verified | verified | NDMA 0-3 + DDMA 4-7，block list |
-| SPI RX/TX/全双工 DMA | verified | verified | NDMA |
-| SD/MMC | verified | verified | SDC0，4-bit，IDMAC，400 kHz / 25 MHz |
-| I2C | verified | verified | TWI0，中断 + 异步回调，重复 START / NACK / 超时恢复 |
-| Boot mailbox | verified | verified | SRAM 0x7fe0，`fel`，`bootinfo` |
-| USB device (MUSB) | verified | verified | Zephyr device-next UDC + UTMI PHY；HS 480 Mbit/s、CDC ACM、MSC RAM disk、HID 自定义报告 |
-| USB host (MUSB) | prepared | prepared | Zephyr UHC PIO 驱动、Host MSC (BOT/SCSI) 类 |
+| 子系统 | 状态 | 说明 |
+| --- | --- | --- |
+| UART / console | verified | 16550 兼容 UART0/UART1 |
+| INTC / 异常 | verified | |
+| MMU / I-D cache | verified | ARMv5 flat mapping |
+| Timer / system clock | verified | timer0 tick，timer1 clocksource |
+| Counter | verified | timer1 只读，timer2 alarm |
+| Pinctrl | verified | |
+| GPIO | verified | PA-PF bank，PD/PE/PF 中断 |
+| Clock control / reset | verified | |
+| SPI | verified | SPI0/SPI1，手动 CS |
+| DMA | verified | NDMA 0-3 + DDMA 4-7，block list |
+| SPI RX/TX/全双工 DMA | verified | NDMA |
+| SD/MMC | verified | SDC0，4-bit，IDMAC，400 kHz / 25 MHz |
+| I2C | verified | TWI0，中断 + 异步回调，重复 START / NACK / 超时恢复 |
+| PWM | verified | 两通道 PWM |
+| RGB 显示 | verified | DEBE/TCON0 RGB，VSYNC 双缓冲；视觉/消隐/DEBE 超时/DDMA4 已测，时序和长时间稳定性待补 |
+| 音频 codec | verified | 内部 DAC/ADC，NDMA 录放；DMA、ADC 和音量/静音已测，声学细节待确认 |
+| Watchdog | verified | WDT，1..16 s，SoC reset |
+| Boot mailbox | verified | SRAM 0x7fe0，`fel`，`bootinfo` |
+| USB device (MUSB) | verified | Zephyr device-next UDC + UTMI PHY；HS 480 Mbit/s、CDC ACM、MSC RAM disk、HID 自定义报告 |
+| USB host (MUSB) | verified | Zephyr UHC PIO 驱动、Host MSC (BOT/SCSI) 类；HS U 盘、只读 FAT32、热插拔恢复 |
 
 还没有驱动的模块见下表。
 
 ### 尚未适配
 
-这些是 SoC 内已有、但本仓库还没有驱动的模块，两个变体都尚未实现；
-MangoPi R3 不一定引出所有接口。
+这些是 SoC 内已有、但本仓库还没有驱动的模块。
 
 | 模块 | 外设 | 说明 |
 | --- | --- | --- |
-| 显示 | Display Engine（DEBE/DEFE）、TCON、LCD RGB/i8080、TV CVBS 输出 | 下一个驱动里程碑 |
+| 显示扩展 | i8080、TV CVBS 输出、DE 缩放/回写 | RGB DEBE/TCON0 已验证；这些变体尚未 |
 | 视频输入 | CSI、CVBS/TVD | |
 | 视频编解码 | H.264/MPEG/JPEG 解码，MJPEG/JPEG 编码 | |
-| 音频 | Audio codec、I2S/PCM、OWA/S/PDIF | 下一个驱动里程碑 |
+| 音频扩展 | I2S/PCM、OWA/S/PDIF | 内部 codec 已验证；这些尚未 |
 | 输入 | KEYADC、触摸屏（TP）、CIR 接收 | |
-| 其他 | PWM、看门狗（WDT API）、智能卡（RSBTM） | WDT 寄存器目前只被 reboot 路径使用 |
+| 其他 | 智能卡（RSBTM） | |
 
 ## 目录
 
