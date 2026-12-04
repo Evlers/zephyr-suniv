@@ -1,0 +1,118 @@
+# Copyright (c) 2026 Evlers
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Allwinner suniv (F1C100s/F1C200s) DE1.0 + TCON0 RGB display controller.
+
+  The display engine scans a framebuffer from DRAM through its own backend
+  DMA engine; the generic suniv DMA is only used for optional CPU-buffer
+  copies.  TCON IRQ 29 provides the VSYNC event for tear-free swaps.
+
+compatible: "allwinner,suniv-display"
+class: display
+
+include:
+  - name: base.yaml
+  - name: pinctrl-device.yaml
+
+properties:
+  reg:
+    required: true
+    description: DEBE, DEFE and TCON register windows.
+
+  reg-names:
+    required: true
+    type: string-array
+
+  interrupts:
+    required: true
+
+  clocks:
+    required: true
+    type: phandle-array
+
+  clock-names:
+    required: true
+    type: string-array
+
+  resets:
+    required: true
+    type: phandle-array
+
+  reset-names:
+    required: true
+    type: string-array
+
+  pinctrl-0:
+    required: true
+
+  pinctrl-names:
+    required: true
+
+  width:
+    type: int
+    required: true
+    description: Active panel width in pixels.
+
+  height:
+    type: int
+    required: true
+    description: Active panel height in pixels.
+
+  pixel-clock:
+    type: int
+    required: true
+    description: Requested RGB pixel clock in Hz.
+
+  hsync-back-porch:
+    type: int
+    required: true
+
+  hsync-front-porch:
+    type: int
+    required: true
+
+  hsync-pulse-width:
+    type: int
+    required: true
+
+  vsync-back-porch:
+    type: int
+    required: true
+
+  vsync-front-porch:
+    type: int
+    required: true
+
+  vsync-pulse-width:
+    type: int
+    required: true
+
+  hsync-active-low:
+    type: boolean
+
+  vsync-active-low:
+    type: boolean
+
+  de-active-high:
+    type: boolean
+
+  pixelclk-active-falling:
+    type: boolean
+
+  backlight:
+    type: phandle
+    description: |
+      Optional board-level backlight device.  display_set_brightness() and
+      blanking delegate to it; the RGB controller does not own the backlight
+      PWM.
+
+  default-brightness:
+    type: int
+    default: 128
+
+  dmas:
+    type: phandle-array
+
+  dma-names:
+    type: string-array

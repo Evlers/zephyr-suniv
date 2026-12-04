@@ -237,6 +237,17 @@
 			status = "disabled";
 		};
 
+		mmc1: mmc@1c10000 {
+			compatible = "allwinner,suniv-mmc";
+			reg = <0x01c10000 0x1000>;
+			interrupts = <24 0>;
+			interrupt-parent = <&intc>;
+			clocks = <&cctl CLK_BUS_MMC1>, <&cctl CLK_SDMMC1>;
+			clock-names = "bus", "mod";
+			resets = <&rctl RST_BUS_MMC1>;
+			status = "disabled";
+		};
+
 		spi0: spi@1c05000 {
 			compatible = "allwinner,suniv-spi";
 			reg = <0x01c05000 0x1000>;
@@ -245,6 +256,16 @@
 			dmas = <&dma 0>, <&dma 1>;
 			dma-names = "rx", "tx";
 			dma-slot = <4>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		spi1: spi@1c06000 {
+			compatible = "allwinner,suniv-spi";
+			reg = <0x01c06000 0x1000>;
+			clocks = <&cctl CLK_BUS_SPI1>;
+			resets = <&rctl RST_BUS_SPI1>;
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "disabled";
@@ -289,6 +310,52 @@
 			status = "disabled";
 		};
 
+		pwm0: pwm@1c21000 {
+			compatible = "allwinner,suniv-pwm";
+			reg = <0x01c21000 0x100>;
+			#pwm-cells = <3>;
+			channels = <2>;
+			status = "disabled";
+		};
+
+		/*
+		 * F1C100s/F1C200s DE1.0: DEBE 0x01e60000, DEFE 0x01e00000 and
+		 * TCON0 at 0x01c0c000.  The display node owns the TCON interrupt
+		 * (IRQ 29) used for tear-free buffer swaps.
+		 */
+		display: display@1e60000 {
+			compatible = "allwinner,suniv-display";
+			reg = <0x01e60000 0x10000>, <0x01e00000 0x20000>,
+			      <0x01c0c000 0x1000>;
+			reg-names = "debe", "defe", "tcon";
+			interrupts = <29 0>;
+			interrupt-parent = <&intc>;
+			clocks = <&cctl CLK_BUS_DE_BE>, <&cctl CLK_BUS_DE_FE>,
+				 <&cctl CLK_BUS_LCD>, <&cctl CLK_BUS_DRAM>,
+				 <&cctl CLK_DE_BE>, <&cctl CLK_DE_FE>,
+				 <&cctl CLK_TCON>, <&cctl CLK_PLL_VIDEO>;
+			clock-names = "bus-be", "bus-fe", "bus-tcon", "bus-dram",
+				      "be", "fe", "tcon", "video-pll";
+			resets = <&rctl RST_BUS_DE_BE>, <&rctl RST_BUS_DE_FE>,
+				 <&rctl RST_BUS_LCD>;
+			reset-names = "be", "fe", "tcon";
+			status = "disabled";
+		};
+
+		codec: codec@1c23c00 {
+			compatible = "allwinner,suniv-codec";
+			reg = <0x01c23c00 0x400>;
+			interrupts = <21 0>;
+			interrupt-parent = <&intc>;
+			clocks = <&cctl CLK_BUS_CODEC>, <&cctl CLK_PLL_AUDIO>,
+				 <&cctl CLK_CODEC>;
+			clock-names = "bus", "pll", "codec";
+			resets = <&rctl RST_BUS_CODEC>;
+			dmas = <&dma 2>, <&dma 3>;
+			dma-names = "tx", "rx";
+			status = "disabled";
+		};
+
 		wdt0: watchdog@1c20ca0 {
 			compatible = "allwinner,suniv-wdt";
 			reg = <0x01c20ca0 0x20>;
@@ -317,6 +384,18 @@
 			interrupts = <2 0>;
 			interrupt-parent = <&intc>;
 			status = "okay";
+		};
+
+		uart2: serial@1c25800 {
+			compatible = "ns16550";
+			reg = <0x01c25800 0x400>;
+			reg-shift = <2>;
+			clocks = <&cctl CLK_BUS_UART2>;
+			resets = <&rctl RST_BUS_UART2>;
+			current-speed = <115200>;
+			interrupts = <3 0>;
+			interrupt-parent = <&intc>;
+			status = "disabled";
 		};
 
 	};

@@ -1,0 +1,20 @@
+# Copyright (c) 2026 Evlers
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  PWM-controlled backlight device.  A display controller references the
+  device through its "backlight" phandle for brightness and blanking; the
+  display node owns the initial brightness policy.
+
+compatible: "allwinner,suniv-pwm-backlight"
+
+include: base.yaml
+
+properties:
+  pwms:
+    required: true
+    type: phandle-array
+    description: PWM channel and period used for brightness.
+
+  pwm-names:
+    type: string-array

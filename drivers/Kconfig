@@ -89,6 +89,118 @@ config TIMER_SUNIV
 	  timer1 as the free-running cycle counter. Selected automatically
 	  when the devicetree provides an allwinner,suniv-timer node.
 
+menuconfig CODEC_SUNIV
+	bool "Allwinner suniv internal audio codec"
+	default y
+	depends on AUDIO_CODEC
+	depends on DT_HAS_ALLWINNER_SUNIV_CODEC_ENABLED
+	select DMA
+	select CACHE_MANAGEMENT
+	select GPIO
+	select CLOCK_CONTROL
+	select RESET
+	help
+	  Internal DAC/ADC codec with independent normal-DMA playback and
+	  capture channels.  Playback and capture each own two software blocks;
+	  an optional external amplifier is muted before stop and enabled after
+	  the DAC/headphone path is stable.
+
+if CODEC_SUNIV
+
+config CODEC_SUNIV_MAX_BLOCK
+	int "Maximum audio DMA block size"
+	default 8192
+	range 512 32768
+	help
+	  Two blocks per direction are allocated from this maximum.  The
+	  application's pcm.block_size must not exceed it.
+
+config CODEC_SUNIV_BLOCK_SIZE
+	int "Default audio DMA block size"
+	default 4096
+	range 256 8192
+	help
+	  Used when audio_codec_cfg.dai_cfg.pcm.block_size is zero.
+
+config CODEC_SUNIV_INIT_PRIORITY
+	int "Allwinner suniv codec init priority"
+	default 60
+
+endif # CODEC_SUNIV
+
+config DISPLAY_SUNIV
+	bool "Allwinner suniv DE1.0 + TCON RGB display"
+	default y
+	depends on DISPLAY
+	depends on DT_HAS_ALLWINNER_SUNIV_DISPLAY_ENABLED
+	select DMA
+	select RESET
+	select CLOCK_CONTROL
+	select CACHE_MANAGEMENT
+	help
+	  DE1.0 backend + TCON0 RGB scanout.  The display engine reads the
+	  framebuffer directly from DRAM; the generic DMA is used only for
+	  optional full-width buffer copies.  TCON IRQ 29 supplies VSYNC for
+	  tear-free double-buffer swaps.  Panel control devices initialize
+	  themselves independently and are not part of this driver.
+
+if DISPLAY_SUNIV
+
+config DISPLAY_SUNIV_INIT_PRIORITY
+	int "Allwinner suniv display init priority"
+	default 85
+
+config DISPLAY_SUNIV_VSYNC_TIMEOUT_MS
+	int "VSYNC wait timeout"
+	default 100
+	range 10 1000
+	help
+	  Time to wait for a TCON VSYNC interrupt before dropping the pending
+	  frame and returning -ETIMEDOUT. The scanning buffer and front/back
+	  indices are retained, the timeout is counted and logged, and a later
+	  VSYNC can resume normal swaps. The timeout path never forces a swap.
+
+endif # DISPLAY_SUNIV
+
+config DISPLAY_SUNIV_BACKLIGHT
+	bool "Allwinner suniv PWM backlight"
+	default y
+	depends on DISPLAY
+	depends on DT_HAS_ALLWINNER_SUNIV_PWM_BACKLIGHT_ENABLED
+	select PWM
+	help
+	  Board-level PWM backlight.  The RGB display controller references
+	  this device through its "backlight" phandle and delegates
+	  display_set_brightness()/blanking to it.
+
+if DISPLAY_SUNIV_BACKLIGHT
+
+config DISPLAY_SUNIV_BACKLIGHT_INIT_PRIORITY
+	int "Allwinner suniv backlight init priority"
+	default 80
+
+endif # DISPLAY_SUNIV_BACKLIGHT
+
+menuconfig PWM_SUNIV
+	bool "Allwinner suniv two-channel PWM"
+	default y
+	depends on PWM
+	depends on DT_HAS_ALLWINNER_SUNIV_PWM_ENABLED
+	select PINCTRL
+	help
+	  Sun4i-style two-channel PWM controller used for board backlights.
+	  Period/active counts are 16 bits and the reference clock is 24 MHz.
+	  A zero pulse keeps the channel enabled with zero active cycles so the
+	  pin is driven to its inactive level.
+
+if PWM_SUNIV
+
+config PWM_SUNIV_INIT_PRIORITY
+	int "Allwinner suniv PWM init priority"
+	default 80
+
+endif # PWM_SUNIV
+
 menuconfig WDT_SUNIV
 	bool "Allwinner suniv watchdog"
 	default y

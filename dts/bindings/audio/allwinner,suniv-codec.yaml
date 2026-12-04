@@ -1,0 +1,48 @@
+# Copyright (c) 2026 Evlers
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Allwinner suniv (F1C100s/F1C200s) internal audio codec with DMA playback
+  and capture.  The DAC and ADC each use an independent normal-DMA channel
+  (DRQ 0x0c).  An optional external speaker amplifier is controlled by a
+  GPIO with separate on/off delays.
+
+compatible: "allwinner,suniv-codec"
+
+include: [base.yaml]
+
+properties:
+  reg:
+    required: true
+
+  interrupts:
+    required: true
+
+  clocks:
+    required: true
+    type: phandle-array
+
+  clock-names:
+    required: true
+
+  resets:
+    required: true
+    type: phandle-array
+
+  dmas:
+    required: true
+    type: phandle-array
+
+  dma-names:
+    required: true
+
+  amp-gpios:
+    type: phandle-array
+
+  amp-on-delay-ms:
+    type: int
+    default: 10
+
+  amp-off-delay-ms:
+    type: int
+    default: 20

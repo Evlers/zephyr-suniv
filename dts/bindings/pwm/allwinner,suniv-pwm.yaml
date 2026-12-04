@@ -1,0 +1,36 @@
+# Copyright (c) 2026 Evlers
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Allwinner suniv (F1C100s/F1C200s) two-channel PWM controller.
+
+  The controller has a 24 MHz reference clock, a 16-bit period/active
+  counter and a fixed prescaler table.  It has no CCU bus gate or reset
+  line, so the driver only needs the PIO pinmux.
+
+compatible: "allwinner,suniv-pwm"
+
+include:
+  - name: pwm-controller.yaml
+  - name: pinctrl-device.yaml
+  - name: base.yaml
+
+properties:
+  reg:
+    required: true
+
+  channels:
+    type: int
+    required: true
+    description: Number of PWM channels implemented by this instance.
+
+  pinctrl-0:
+    required: true
+
+  pinctrl-names:
+    required: true
+
+pwm-cells:
+  - channel
+  - period
+  - flags
