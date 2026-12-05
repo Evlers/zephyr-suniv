@@ -21,7 +21,7 @@
 #define TIMER0_IRQ 13
 
 /*
- * CCU PLL / bus clock registers. The bootloader in the RT-Thread BSP leaves
+ * CCU PLL / bus clock registers. The vendor BSP bootloader leaves
  * the chip at PLL_PERIPH = 600 MHz, AHB = 200 MHz and APB = 100 MHz, which is
  * what the UART divisor (54) and the devicetree clock-frequency assume.
  */
@@ -43,9 +43,6 @@
 #define PLL_PERIPH_600M (PLL_ENABLE | (1U << 18) | (24U << 8))
 /* AHB = PLL_PERIPH / 3, APB = AHB / 2. */
 #define AHB_APB_200_100M 0x00003180U
-/* PLL_CPU = 24 MHz * (N+1) = 408 MHz, the bootloader frequency. */
-#define PLL_CPU_408M (PLL_ENABLE | (16U << 8))
-
 /*
  * PLL configuration fields. PLL_PERIPH's output is 24 MHz * N * K; its M
  * field only affects the plltest back-door clock, so it is not compared.

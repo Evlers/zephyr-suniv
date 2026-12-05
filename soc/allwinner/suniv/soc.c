@@ -18,9 +18,20 @@
 #include <zephyr/devicetree.h>
 #include <zephyr/sys/reboot.h>
 #include <zephyr/sys/sys_io.h>
+#include <zephyr/sys/util.h>
 #include <zephyr/arch/arm/arm9/mmu.h>
 
 #include "soc.h"
+
+/*
+ * PLL_CPU = 24 MHz * N * K / M, with the register fields holding
+ * (N - 1), (K - 1) and (M - 1).  K = M = 2 keeps the VCO in the
+ * vendor-recommended range.  The requested frequency is rounded down to
+ * a 24 MHz step and clamped to the 5-bit N field (24..768 MHz).
+ */
+#define CPU_FREQ_HZ DT_PROP(DT_NODELABEL(cpu0), clock_frequency)
+#define CPU_PLL_N   (CLAMP(CPU_FREQ_HZ / 24000000U, 1U, 32U) - 1U)
+#define CPU_PLL_CFG (PLL_ENABLE | (1U << 4) | (1U << 0) | (CPU_PLL_N << 8))
 
 /* ---- interrupt controller -------------------------------------------- */
 
@@ -191,7 +202,7 @@ static bool soc_clocks_ready(void)
 
 	return soc_pll_ready(CCU_BASE + CCU_PLL_PERIPH_CTRL, PLL_PERIPH_600M,
 			     PLL_PERIPH_CFG_MASK) &&
-	       soc_pll_ready(CCU_BASE + CCU_PLL_CPU_CTRL, PLL_CPU_408M,
+	       soc_pll_ready(CCU_BASE + CCU_PLL_CPU_CTRL, CPU_PLL_CFG,
 			     PLL_CPU_CFG_MASK) &&
 	       (ahb_apb & AHB_APB_CFG_MASK) ==
 		       (AHB_APB_200_100M & AHB_APB_CFG_MASK) &&
@@ -207,13 +218,15 @@ static void soc_clock_delay(void)
 }
 
 /*
- * Bring the CCU up to the clock tree the RT-Thread bootloader leaves behind:
- * PLL_PERIPH 600 MHz, AHB 200 MHz, APB 100 MHz and a 408 MHz CPU.
+ * Bring the CCU up to the required clock tree: PLL_PERIPH 600 MHz,
+ * AHB 200 MHz, APB 100 MHz and the CPU frequency from the cpu0
+ * clock-frequency property.
  *
- * xfel's DDR initialization already programs exactly this tree, and so does
- * the RT-Thread bootloader. Rewriting PLL_PERIPH while it is driving AHB can
- * stop the bus clock long enough to hang instruction fetch, so the tree is
- * left alone when it is already correct.
+ * xfel's DDR initialization already programs PLL_PERIPH 600 MHz and the
+ * AHB/APB 200/100 MHz dividers, and so does the vendor bootloader. Rewriting
+ * PLL_PERIPH while it is driving AHB can stop the bus clock long enough to
+ * hang instruction fetch, so that part is left alone when it is already
+ * correct. The CPU PLL is raised after the bus tree is stable.
  */
 static void soc_clock_init(void)
 {
@@ -253,8 +266,8 @@ static void soc_clock_init(void)
 		soc_clock_delay();
 	}
 
-	/* CPU PLL 408 MHz; only switch the core over if it locked. */
-	sys_write32(PLL_CPU_408M, CCU_BASE + CCU_PLL_CPU_CTRL);
+	/* CPU PLL; only switch the core over if it locked. */
+	sys_write32(CPU_PLL_CFG, CCU_BASE + CCU_PLL_CPU_CTRL);
 	if (soc_wait_pll_stable(CCU_BASE + CCU_PLL_CPU_CTRL) == 0) {
 		cfg = sys_read32(CCU_BASE + CCU_CPU_CLK_SRC);
 		cfg &= ~(0x3U << 16);
@@ -287,7 +300,7 @@ static int soc_early_init(void)
 	/* A warm hand-off may leave the watchdog armed. */
 	sys_write32(0U, WDOG_MODE);
 
-	/* Direct FEL boot skips the RT-Thread bootloader's clock setup. */
+	/* Direct FEL boot skips the vendor bootloader's clock setup. */
 	soc_clock_init();
 
 	return 0;

@@ -287,3 +287,8 @@
 	amp-on-delay-ms = <10>;
 	amp-off-delay-ms = <20>;
 };
+
+&cpu0 {
+	/* Verified on Evlers Reel hardware; the SoC default is 408 MHz. */
+	clock-frequency = <720000000>;
+};
