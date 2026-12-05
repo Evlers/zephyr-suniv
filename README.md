@@ -20,6 +20,7 @@ yet.
 | --- | --- | --- |
 | `mangopi_r3` | F1C200s | verified |
 | `lichee_nano` | F1C100s | verified |
+| `evlers_reel` | F1C100s | verified |
 
 ### Peripherals
 
@@ -105,6 +106,7 @@ Board build targets:
 ```text
 mangopi_r3
 lichee_nano
+evlers_reel
 ```
 
 Future F1C100s boards go under `boards/allwinner/<board>/` and select

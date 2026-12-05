@@ -1,0 +1,21 @@
+# Copyright (c) 2026 Evlers
+# SPDX-License-Identifier: Apache-2.0
+#
+# Evlers Reel F1C100S multimedia evaluation board metadata.
+
+identifier: evlers_reel
+name: Evlers Reel (Allwinner F1C100S)
+type: mcu
+arch: arm
+toolchain:
+  - cross-compile
+  - zephyr
+ram: 32768
+flash: 0
+supported:
+  - serial
+  - pwm
+  - display
+  - audio
+  - sdhc
+vendor: allwinner

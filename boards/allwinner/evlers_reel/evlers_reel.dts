@@ -1,0 +1,289 @@
+/*
+ * Copyright (c) 2026 Evlers
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Evlers Reel (Allwinner F1C100S) board devicetree.
+ *
+ * F1C100S multimedia evaluation board.  Hardware design files are maintained
+ * separately in evlers_reel_hw.  The populated SoC is F1C100S (32 MiB DRAM).
+ */
+
+/dts-v1/;
+
+#include <allwinner/suniv/f1c100s.dtsi>
+#include <zephyr/dt-bindings/pinctrl/allwinner-pinctrl.h>
+#include <zephyr/dt-bindings/pwm/pwm.h>
+#include <zephyr/dt-bindings/gpio/gpio.h>
+
+/ {
+	model = "Evlers Reel (Allwinner F1C100S)";
+	compatible = "allwinner,evlers-reel", "allwinner,suniv-f1c100s";
+
+	aliases {
+		serial0 = &uart2;
+		sdhc0 = &mmc0;
+		backlight = &backlight;
+		display0 = &display;
+	};
+
+	chosen {
+		zephyr,console = &uart2;
+		zephyr,shell-uart = &uart2;
+		zephyr,sram = &dram;
+		zephyr,flash-controller = &flash0;
+		zephyr,display = &display;
+	};
+
+	/*
+	 * PWR_INT is on PE3 (active low); PE5 is spare.  No driver consumes
+	 * these pins yet; the allocation is documented here and in the README.
+	 */
+
+	/*
+	 * U7 RY3730 backlight boost enable is driven from PE6/PWM1 through
+	 * R44 (100K pull-down).  The reference BSP calls this "inverted"; the
+	 * hardware ACT_STATE bit is active-high, so Zephyr uses NORMAL here.
+	 * 1 ms is the reference BSP period (1 kHz); the driver maps brightness to
+	 * the pulse width and keeps the channel enabled at zero duty.
+	 */
+	backlight: backlight {
+		compatible = "allwinner,suniv-pwm-backlight";
+		pwms = <&pwm0 1 1000000 PWM_POLARITY_NORMAL>;
+		pwm-names = "backlight";
+	};
+
+	/*
+	 * The panel control channel is a separate device that initializes
+	 * itself; the RGB DEBE/TCON driver stays panel-agnostic.
+	 */
+	panel: panel {
+		compatible = "polcd,p0397br009";
+		cs-gpios = <&gpioe 11 GPIO_ACTIVE_LOW>;
+		sck-gpios = <&gpioa 2 GPIO_ACTIVE_HIGH>;
+		sda-gpios = <&gpioa 1 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&gpioe 9 GPIO_ACTIVE_LOW>;
+		status = "okay";
+	};
+};
+
+&pio {
+	/* SDC0 4-bit TF slot: PF2 CLK, PF3 CMD, PF1/PF0/PF5/PF4 DAT0..3, mux 2. */
+	sdc0_pins: sdc0-pins {
+		sdc0_clk {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PF, 2, 2)>;
+			bias-disable;
+			allwinner,drive-level = <2>;
+		};
+		sdc0_cmd_data {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PF, 3, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PF, 1, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PF, 0, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PF, 5, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PF, 4, 2)>;
+			bias-pull-up;
+			allwinner,drive-level = <2>;
+		};
+	};
+
+	/* Console is UART2: PE7 (TX) / PE8 (RX), mux 3. */
+	uart2_pins: uart2-pins {
+		uart2_tx {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PE, 7, 3)>;
+			allwinner,drive-level = <1>;
+		};
+		uart2_rx {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PE, 8, 3)>;
+			bias-pull-up;
+			allwinner,drive-level = <1>;
+		};
+	};
+
+	/* SPI0 NOR: W25Q256, PC0 CLI/PC1 CS/PC2 MISO/PC3 MOSI, mux 2. */
+	spi0_pins: spi0-pins {
+		spi0_data {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PC, 0, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PC, 3, 2)>;
+			bias-disable;
+			allwinner,drive-level = <2>;
+		};
+		spi0_miso {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PC, 2, 2)>;
+			bias-pull-up;
+			allwinner,drive-level = <2>;
+		};
+		spi0_cs {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PC, 1, 2)>;
+			bias-pull-up;
+			allwinner,drive-level = <2>;
+		};
+	};
+
+	/* TWI0 on PD0 (SDA) / PD12 (SCL), mux 3; shared by PMIC and touch. */
+	i2c0_pins: i2c0-pins {
+		i2c0_sda {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 0, 3)>;
+			bias-disable;
+			allwinner,drive-level = <2>;
+		};
+		i2c0_scl {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 12, 3)>;
+			bias-disable;
+			allwinner,drive-level = <2>;
+		};
+	};
+
+	/* RGB565 panel: R=D19..D23, G=D10..D15, B=D3..D7, plus TCON. */
+	lcd_pins: lcd-pins {
+		lcd_data_low {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 1, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 2, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 3, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 4, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 5, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 6, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 7, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 8, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 9, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 10, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 11, 2)>;
+			bias-disable;
+			allwinner,drive-level = <3>;
+		};
+		lcd_data_high {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 13, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 14, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 15, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 16, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 17, 2)>;
+			bias-disable;
+			allwinner,drive-level = <3>;
+		};
+		lcd_control {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 18, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 19, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 20, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 21, 2)>;
+			bias-disable;
+			allwinner,drive-level = <3>;
+		};
+	};
+
+	/* U7 RY3730 enable on PE6/PWM1, mux function 3. */
+	pwm1_pins: pwm1-pins {
+		pwm1_out {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PE, 6, 3)>;
+			bias-disable;
+			allwinner,drive-level = <2>;
+		};
+	};
+};
+
+&uart2 {
+	status = "okay";
+	pinctrl-0 = <&uart2_pins>;
+	pinctrl-names = "default";
+};
+
+&mmc0 {
+	status = "okay";
+	pinctrl-0 = <&sdc0_pins>;
+	pinctrl-names = "default";
+	bus-width = <4>;
+	/* PE4 is active-low card detect with the pin's pull-up enabled. */
+	cd-gpios = <&gpioe 4 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
+	min-bus-freq = <400000>;
+	max-bus-freq = <50000000>;
+	power-delay-ms = <10>;
+
+	sdmmc {
+		compatible = "zephyr,sdmmc-disk";
+		disk-name = "SD";
+		status = "okay";
+	};
+};
+
+&uart1 {
+	/*
+	 * UART1 is on PA2/PA3; PA2 is shared with the LCD init clock, and
+	 * the LCD init data line is PA1.
+	 */
+	status = "disabled";
+};
+
+&i2c0 {
+	status = "okay";
+	pinctrl-0 = <&i2c0_pins>;
+	pinctrl-names = "default";
+	clock-frequency = <100000>;
+};
+
+&spi0 {
+	status = "okay";
+	pinctrl-0 = <&spi0_pins>;
+	pinctrl-names = "default";
+
+	/* 32 MiB W25Q256; SFDP discovers the geometry at runtime. */
+	flash0: flash@0 {
+		compatible = "jedec,spi-nor";
+		reg = <0>;
+		spi-max-frequency = <50000000>;
+		status = "okay";
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			/*
+			 * 0x000000-0x00ffff: bootloader
+			 * 0x100000-0x8fffff: application container
+			 * 0x900000-0x1ffffff: storage (23 MiB)
+			 */
+			storage_partition: partition@900000 {
+				label = "storage";
+				reg = <0x900000 0x1700000>;
+			};
+		};
+	};
+};
+
+&pwm0 {
+	status = "okay";
+	pinctrl-0 = <&pwm1_pins>;
+	pinctrl-names = "default";
+};
+
+&display {
+	status = "okay";
+	pinctrl-0 = <&lcd_pins>;
+	pinctrl-names = "default";
+	width = <480>;
+	height = <800>;
+	pixel-clock = <16000000>;
+	hsync-back-porch = <8>;
+	hsync-front-porch = <40>;
+	hsync-pulse-width = <2>;
+	vsync-back-porch = <8>;
+	vsync-front-porch = <12>;
+	vsync-pulse-width = <2>;
+	/* Reference BSP: HSYNC/VSYNC not inverted, DE active high, DCLK inverted. */
+	de-active-high;
+	pixelclk-active-falling;
+	/* Panel control self-initializes; only the backlight is referenced. */
+	backlight = <&backlight>;
+	default-brightness = <128>;
+	/*
+	 * Dedicated DDMA channel 4.  NDMA 0/1 are SPI0 RX/TX and NDMA 2/3 are
+	 * codec TX/RX, so the display copy must not share NDMA 0.
+	 */
+	dmas = <&dma 4>;
+	dma-names = "copy";
+};
+
+&codec {
+	status = "okay";
+	amp-gpios = <&gpioe 12 GPIO_ACTIVE_HIGH>;
+	amp-on-delay-ms = <10>;
+	amp-off-delay-ms = <20>;
+};

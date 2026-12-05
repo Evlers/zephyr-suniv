@@ -1,0 +1,6 @@
+board:
+  name: evlers_reel
+  full_name: Evlers Reel (Allwinner F1C100S)
+  vendor: allwinner
+  socs:
+  - name: f1c100s

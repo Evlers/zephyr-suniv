@@ -18,6 +18,7 @@ Allwinner **suniv** 系列（F1C100s / F1C200s，ARM926EJ-S，ARMv5TEJ）的
 | --- | --- | --- |
 | `mangopi_r3` | F1C200s | verified |
 | `lichee_nano` | F1C100s | verified |
+| `evlers_reel` | F1C100s | verified |
 
 ### 外设
 
@@ -103,6 +104,7 @@ build:
 ```text
 mangopi_r3
 lichee_nano
+evlers_reel
 ```
 
 后续 F1C100s 板在 `boards/allwinner/<board>/` 下增加，板级 `defconfig` 选择
