@@ -79,6 +79,16 @@ config I2C_SUNIV_TIMEOUT_MS
 
 endif # I2C_SUNIV
 
+config ADC_SUNIV_LRADC
+	bool "Allwinner suniv LRADC"
+	default y
+	depends on ADC
+	depends on DT_HAS_ALLWINNER_SUNIV_LRADC_ENABLED
+	help
+	  Single-channel 6-bit ADC with a dedicated LRADC0 analog input.
+	  The block converts continuously at 250 Hz; reads return the latest
+	  DATA0 value. Key interrupts are not used by this ADC driver.
+
 config TIMER_SUNIV
 	bool "Allwinner suniv system timer"
 	default y
@@ -354,7 +364,7 @@ config SPI_SUNIV_DMA_CHUNK
 	help
 	  Maximum bytes per bounce slot. Each slot is one block in the DMA
 	  block list; the driver rounds the usable size down to a multiple of
-	  the 32-byte RX trigger. 4 KiB matches the RT-Thread bounce size and
+	  the 32-byte RX trigger. 4 KiB matches the vendor BSP bounce size and
 	  keeps typical NOR reads in one batch. Keep it within the suniv NDMA
 	  128 KiB block limit.
 

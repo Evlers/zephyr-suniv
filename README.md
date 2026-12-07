@@ -40,6 +40,7 @@ yet.
 | SD/MMC | verified | SDC0, 4-bit, IDMAC, 400 kHz / 25 MHz |
 | I2C | verified | TWI0, IRQ + async callback, repeated START / NACK / timeout recovery |
 | PWM | verified | Two-channel PWM |
+| LRADC | verified | Single-channel 6-bit ADC, 250 Hz continue mode; ADC reads verified, key IRQ not implemented |
 | RGB display | verified | DEBE/TCON0 RGB, VSYNC double buffer; visual/blanking/DEBE-timeout/DDMA4 tested, scope/long-run checks remain |
 | Audio codec | verified | Internal DAC/ADC, NDMA playback/capture; DMA, ADC and volume/mute tested, acoustic details remain |
 | Watchdog | verified | WDT, 1..16 s, SoC reset |
@@ -59,7 +60,7 @@ These SoC blocks do not have a driver in this repository yet.
 | Video input | CSI, CVBS/TVD | |
 | Video codec | H.264/MPEG/JPEG decoder, MJPEG/JPEG encoder | |
 | Audio extras | I2S/PCM, OWA/S/PDIF | internal codec verified; these remain |
-| Input | KEYADC, touch panel (TP), CIR receiver | |
+| Input | CIR receiver | |
 | Other | smart card (RSBTM) | |
 
 ## Layout

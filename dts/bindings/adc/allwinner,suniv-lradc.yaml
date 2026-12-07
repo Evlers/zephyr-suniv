@@ -1,0 +1,24 @@
+# Copyright (c) 2026 Evlers
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Allwinner suniv (F1C100s/F1C200s) LRADC low-resolution ADC.
+  Channel 0 is connected to the dedicated LRADC0 analog input.  The ADC
+  driver uses continue mode and reads DATA0; key interrupts are not used.
+
+compatible: "allwinner,suniv-lradc"
+
+include: adc-controller.yaml
+
+properties:
+  reg:
+    required: true
+  interrupts:
+    description: |
+      LRADC interrupt line.  Reserved for key input support; the current
+      ADC driver does not use it.
+  "#io-channel-cells":
+    const: 1
+
+io-channel-cells:
+  - input
