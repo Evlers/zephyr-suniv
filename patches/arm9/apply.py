@@ -20,12 +20,12 @@ def run_git(zephyr_dir, *args, **kwargs):
 def applied_count(zephyr_dir, patches):
     """Find the applied prefix and check the series in a disposable index."""
     index = run_git(
-        zephyr_dir, "rev-parse", "--path-format=absolute", "--git-path", "index",
+        zephyr_dir, "rev-parse", "--git-path", "index",
         check=True, stdout=subprocess.PIPE,
     ).stdout.rstrip(b"\r\n")
     with tempfile.TemporaryDirectory(prefix="suniv-arm9-") as temp_dir:
         temp_index = Path(temp_dir) / "index"
-        shutil.copyfile(os.fsdecode(index), temp_index)
+        shutil.copyfile(zephyr_dir / os.fsdecode(index), temp_index)
         env = dict(os.environ, GIT_INDEX_FILE=str(temp_index))
 
         count = 0
