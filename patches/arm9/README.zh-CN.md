@@ -15,6 +15,24 @@ module hook 可用。
 因此本目录只携带移植所需的最小补丁；SoC、boards、devicetree 和驱动都在本
 仓库的其他目录中。
 
+## 应用和撤销
+
+在工作区根目录应用补丁：
+
+```sh
+python zephyr-suniv/patches/arm9/apply.py zephyr
+```
+
+撤销补丁时传入 Zephyr 目录和 `revert`：
+
+```sh
+python zephyr-suniv/patches/arm9/apply.py zephyr revert
+```
+
+应用时省略 Zephyr 目录，脚本会优先使用 `ZEPHYR_BASE`，其次查找同级的 `zephyr`
+检出目录。Git 会暂存补丁改动。如果索引中已有按顺序应用的部分
+补丁，脚本会从这一状态继续。
+
 ## 补丁
 
 | 文件 | 内容 |

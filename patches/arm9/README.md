@@ -17,6 +17,25 @@ This directory therefore carries only the minimum patch series. The SoC,
 boards, devicetree and drivers live in the other directories of this
 repository.
 
+## Apply or revert
+
+Apply the patches from the workspace root:
+
+```sh
+python zephyr-suniv/patches/arm9/apply.py zephyr
+```
+
+To revert, pass the Zephyr directory and `revert`:
+
+```sh
+python zephyr-suniv/patches/arm9/apply.py zephyr revert
+```
+
+When applying without a checkout argument, the script uses `ZEPHYR_BASE` or the
+sibling `zephyr` checkout.
+Git stages patch changes in the Zephyr checkout. When compatible changes are
+already staged, the tool resumes from the applied prefix of the series.
+
 ## Patches
 
 | File | Contents |

@@ -116,10 +116,10 @@ evlers_reel
 工具链；使用 FEL 时还需要 `xfel`。
 
 1. 准备 Zephyr v4.5.0 检出和 west 工作区。
-2. 应用本仓库的 ARM9 补丁：
+2. 在本仓库根目录使用工作区的 Python 应用 ARM9 补丁，并传入 Zephyr 检出路径：
 
    ```sh
-   patches/arm9/apply.sh "$ZEPHYR_BASE"
+   python patches/arm9/apply.py "/path/to/zephyr"
    ```
 
 3. 导出工具链和 Zephyr 路径：

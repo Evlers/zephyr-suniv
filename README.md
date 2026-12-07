@@ -118,10 +118,11 @@ Requirements: a Zephyr v4.5.0 west workspace, Python/west, an ARM GNU
 `arm-none-eabi` toolchain, and `xfel` if FEL loading is used.
 
 1. Prepare the Zephyr v4.5.0 checkout and its west workspace.
-2. Apply the ARM9 patch series from this repository:
+2. From this repository's root, apply the ARM9 patches with the workspace Python.
+   Pass the path to your Zephyr checkout:
 
    ```sh
-   patches/arm9/apply.sh "$ZEPHYR_BASE"
+   python patches/arm9/apply.py "/path/to/zephyr"
    ```
 
 3. Export the toolchain and Zephyr paths:
