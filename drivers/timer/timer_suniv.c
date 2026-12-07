@@ -5,7 +5,7 @@
  *
  * suniv timer0 as the Zephyr system tick.
  *
- * The RT-Thread BSP uses this exact block:
+ * The vendor BSP uses this exact block:
  *   base   0x01C20C00
  *   IRQ    13
  *   clock  24 MHz, divided by 2 inside the timer
@@ -31,7 +31,7 @@
  * The suniv timer block contains three identical timers, each spanning
  * 0x10 bytes starting at 0x10: timer 0 at 0x10, timer 1 at 0x20 and timer 2
  * at 0x30. Timer 0 is the periodic tick; timer 1 is left free running as the
- * cycle counter (the same split the RT-Thread BSP uses).
+ * cycle counter (the same split the vendor BSP uses).
  *
  * The interrupt enable/status registers at 0x00/0x04 are shared by all three
  * timers, so they must stay relative to TIMER_BASE.

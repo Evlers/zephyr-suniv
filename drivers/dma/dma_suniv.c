@@ -11,7 +11,7 @@
  * COUNT, but DDMA has INCR8 and memory-set bits in place of NDMA's wait-state
  * field. The register layout follows the suniv (F1C200s) User Manual 3.6.7; Linux
  * sun4i-dma.c uses the older A10 layout, so it is only a behavioral reference.
- * DRQ values follow the board-verified RT-Thread BSP.
+ * DRQ values follow the board-verified vendor BSP.
  *
  * The controller has no hardware linked-list engine. The driver accepts the
  * standard Zephyr DMA block list, copies it into per-channel storage and
@@ -88,7 +88,7 @@
 #define NDMA_ADDR_MODE_LINEAR 0U
 #define NDMA_ADDR_MODE_IO     1U
 
-/* suniv DRQ values from the User Manual and RT-Thread drv_dma.h. */
+/* suniv DRQ values from the User Manual and the vendor drv_dma.h. */
 #define NDMA_DRQ_SDRAM 0x11U
 #define DDMA_DRQ_SDRAM 0x01U
 
@@ -630,7 +630,7 @@ static int dma_suniv_init(const struct device *dev)
 		return ret;
 	}
 
-	/* NDMA priority count and AC320 priority count from the RT-Thread BSP. */
+	/* NDMA priority count and AC320 priority count from the vendor BSP. */
 	dma_suniv_wr(cfg, DMA_PRIORITY_REG, (1U << 4) | (3U << 7));
 	dma_suniv_wr(cfg, DMA_IRQ_ENABLE_REG, 0U);
 	dma_suniv_wr(cfg, DMA_IRQ_STATUS_REG, 0xffffffffU);

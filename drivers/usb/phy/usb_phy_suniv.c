@@ -6,8 +6,8 @@
  * comparator are not wired on the MangoPi R3. The PHY therefore forces the
  * ID state (B-device for UDC, A-device for UHC) and reports VBUS as valid.
  *
- * The reference sequence is the board-verified RT-Thread driver
- * (libraries/drivers/drv_usb/usb_phy.c): SRAM remap to give the controller
+ * The reference sequence is the board-verified vendor BSP driver
+ * (`drv_usb/usb_phy.c`): SRAM remap to give the controller
  * its FIFO RAM, DPDM/ID pull-ups, forced ID/VBUS, and the three tuning
  * words written through the PHY CSR interface.
  *
@@ -63,8 +63,7 @@ struct usb_phy_suniv_data {
 
 /*
  * The PHY tuning words are shifted into the CSR register one bit at a time.
- * This is the same bit-bang sequence used by the RT-Thread BSP and by the
- * vendor BSP before it.
+ * This is the same bit-bang sequence used by the vendor BSP.
  */
 static void usb_phy_write(mem_addr_t regs, uint32_t addr, uint32_t data, int len)
 {

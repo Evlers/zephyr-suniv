@@ -13,8 +13,8 @@
  * an IN data stage when DATAEND is set, which is advertised through the
  * out_ack capability.
  *
- * Reference sequence: CherryUSB port/musb/usb_dc_musb.c and the RT-Thread
- * drv_usb/usb_phy.c used by this board; register layout cross-checked with
+ * Reference sequence: CherryUSB port/musb/usb_dc_musb.c and the vendor
+ * `drv_usb/usb_phy.c` used by this board; register layout cross-checked with
  * mainline Linux drivers/usb/musb/sunxi.c.
  *
  * SPDX-License-Identifier: Apache-2.0
