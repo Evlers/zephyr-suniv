@@ -170,6 +170,23 @@ config DISPLAY_SUNIV_VSYNC_TIMEOUT_MS
 	  indices are retained, the timeout is counted and logged, and a later
 	  VSYNC can resume normal swaps. The timeout path never forces a swap.
 
+config DISPLAY_SUNIV_FE
+	bool "Allwinner suniv DE1.0 frontend (DEFE) scaling"
+	default y
+	help
+	  Compile the DE1.0 display frontend path used by
+	  suniv_display_present_rect().  The frontend scales YUYV (with
+	  BT.601 YUV-to-RGB) or XRGB8888 into DEBE LAYER0 and replaces the
+	  layer's SDRAM source through the video channel.  RGB565 sources
+	  are expanded to XRGB8888 in a staging buffer because the DE1.0
+	  frontend has no RGB565 input stage.
+
+	  This does not change the default 1:1 zero-copy scanout:
+	  suniv_display_present() and the internal framebuffer paths keep
+	  using DEBE LAYER0 directly, and the frontend stays disabled until
+	  the application explicitly calls suniv_display_present_rect() with
+	  a different size or format.
+
 endif # DISPLAY_SUNIV
 
 config DISPLAY_SUNIV_BACKLIGHT

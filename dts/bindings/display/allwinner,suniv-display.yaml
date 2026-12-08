@@ -59,6 +59,57 @@ properties:
     required: true
     description: Active panel height in pixels.
 
+  panel-format:
+    type: string
+    enum:
+      - "rgb565"
+      - "rgb666"
+      - "rgb888"
+    default: "rgb565"
+    description: |
+      LCD parallel bus format.  The F1C200s exposes 18 LCD data pins
+      (PD0-PD17: D2-D7, D10-D15, D18-D23), so RGB666 is the maximum on a
+      16-pin or 18-pin board.  True RGB888 additionally needs LCD_D0/D1,
+      D8/D9 and D16/D17 on PE0-PE5 function 3; only select rgb888 on boards
+      that route those six pins to the panel.
+
+      rgb565 uses the 16-bit pin group and enables the TCON R/B dither bits.
+      rgb666 uses all 18 data pins and enables dithering without the R/B
+      5-bit mode.  rgb888 disables TCON dithering and requires the 24-bit
+      pin group.  The DEBE layer format is selected separately by
+      framebuffer-format; the TCON converts/dithers it to the panel bus.
+
+  framebuffer-format:
+    type: string
+    enum:
+      - "rgb565"
+      - "rgb888"
+    default: "rgb565"
+    description: |
+      DEBE layer and Display API framebuffer format.  rgb565 is 2 bytes per
+      pixel; rgb888 is Zephyr PIXEL_FORMAT_RGB_888, i.e. 3 bytes per pixel
+      with B, G, R byte order in memory on little-endian targets.  The panel
+      bus format is selected separately by panel-format; the DEBE converts
+      the layer to the panel bus width.
+
+  rgb-order:
+    type: string
+    enum:
+      - "rgb"
+      - "bgr"
+    default: "rgb"
+    description: |
+      DEBE layer ATTR1 bit 2 (B/R channel swap).  "rgb" keeps the frame
+      buffer format order (bit 2 = 0); "bgr" swaps the B and R channels
+      (bit 2 = 1).  This applies to both the 1:1 layer and the DEFE-fed
+      XRGB8888 layer, so a board can match its panel wiring without changing
+      the display API buffer format.
+
+      Zephyr PIXEL_FORMAT_RGB_888 is B,G,R in memory on little-endian; with
+      the default "rgb" setting the DEBE interprets that as the normal
+      RGB888 format.  Set "bgr" only for panels that need the opposite
+      order.
+
   pixel-clock:
     type: int
     required: true

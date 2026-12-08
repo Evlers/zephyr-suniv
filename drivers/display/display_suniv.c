@@ -33,6 +33,8 @@
 #include <zephyr/sys/sys_io.h>
 #include <zephyr/sys/util.h>
 
+#include "display_suniv_fe.h"
+
 LOG_MODULE_REGISTER(display_suniv, CONFIG_DISPLAY_LOG_LEVEL);
 
 #define DEBE_MODE		0x800U
@@ -54,6 +56,18 @@ LOG_MODULE_REGISTER(display_suniv, CONFIG_DISPLAY_LOG_LEVEL);
 #define DEBE_MODE_EN		BIT(0)
 #define DEBE_MODE_START		BIT(1)
 #define DEBE_MODE_LAYER0_EN	BIT(8)
+
+/*
+ * LAYER0 can either scan SDRAM or consume the DEFE video stream.  The
+ * frontend-fed layer is opaque XRGB8888: the DE1.0 frontend output stage
+ * always produces packed 32-bit RGB (manual 5.2.5.18, DATA_FMT 010) and the
+ * DEBE layer format is 1001 = padding:8/R:8/G:8/B:8 (manual 5.3.5.27).
+ */
+#define DEBE_LAYER0_ATTR0_VDOEN	BIT(1)
+#define DEBE_LAYER0_ATTR1_RGB565	(0x05U << 8)
+#define DEBE_LAYER0_ATTR1_XRGB8888	(0x09U << 8)
+#define DEBE_LAYER0_ATTR1_RGB888	(0x0bU << 8)
+#define DEBE_LAYER0_ATTR1_BGR_SWAP	BIT(2)
 
 #define TCON_GCTL		0x00U
 #define TCON_GINT0		0x04U
@@ -104,6 +118,9 @@ struct suniv_display_config {
 	const struct device *backlight;
 	uint16_t width;
 	uint16_t height;
+	uint8_t bytes_per_pixel;
+	uint8_t debe_fbfmt;
+	bool bgr_order;
 	uint32_t pixel_clock;
 	uint16_t hbp;
 	uint16_t hfp;
@@ -115,6 +132,7 @@ struct suniv_display_config {
 	bool vsync_low;
 	bool de_high;
 	bool pixclk_falling;
+	uint8_t panel_format;
 	uint8_t default_brightness;
 	const struct device *dma;
 	uint32_t dma_channel;
@@ -122,7 +140,7 @@ struct suniv_display_config {
 };
 
 struct suniv_display_data {
-	uint16_t *fb[SUNIV_DISPLAY_NUM_FB];
+	uint8_t *fb[SUNIV_DISPLAY_NUM_FB];
 	uint8_t front;
 	uint8_t back;
 	struct k_mutex lock;
@@ -142,6 +160,13 @@ struct suniv_display_data {
 	uint32_t dma_copy_count;
 	uint32_t dma_fallback_count;
 	uint32_t underrun_count;
+	uint32_t fe_frames;
+	uint32_t fe_conversions;
+	uint32_t fe_errors;
+	bool fe_active;
+	bool dither_enabled;
+	void *fe_scratch;
+	size_t fe_scratch_size;
 };
 
 static inline uint32_t suniv_debe_read(const struct device *dev, uint32_t off)
@@ -202,9 +227,44 @@ static void suniv_tcon_vblank_enable(const struct device *dev)
 	suniv_tcon_write(dev, TCON_GINT0, int0);
 }
 
+/*
+ * FRM_CTL value for the configured panel bus.  bit31 enables the dither
+ * (FRM) stage; bits 6/4 select the R/B 5-bit output mode used by RGB565
+ * panels.  RGB666 needs only the enable bit and RGB888 bypasses the stage.
+ */
+static uint32_t suniv_tcon_frm_ctl_value(const struct suniv_display_config *cfg)
+{
+	switch (cfg->panel_format) {
+	case 2U:	/* rgb888 */
+		return 0U;
+	case 1U:	/* rgb666 */
+		return BIT(31);
+	default:	/* rgb565 */
+		return BIT(31) | BIT(6) | BIT(4);
+	}
+}
+
+/*
+ * Default dither state at mode setup.  When the framebuffer and the panel
+ * are both RGB565 the source already has the panel's precision: dithering
+ * cannot add depth and only introduces a slight colour shift/noise, so
+ * leave the FRM stage off.  Other combinations keep the reference BSP
+ * sequence.  suniv_display_set_dither() can still force the panel-format
+ * value for A/B comparisons.
+ */
+static uint32_t suniv_tcon_default_frm_ctl(const struct suniv_display_config *cfg)
+{
+	if (cfg->panel_format == 0U && cfg->bytes_per_pixel == 2U) {
+		return 0U;
+	}
+
+	return suniv_tcon_frm_ctl_value(cfg);
+}
+
 static int suniv_tcon_set_mode(const struct device *dev)
 {
 	const struct suniv_display_config *cfg = dev->config;
+	struct suniv_display_data *data = dev->data;
 	uint32_t h_bp = cfg->hsw + cfg->hbp;
 	uint32_t v_bp = cfg->vsw + cfg->vbp;
 	uint32_t h_total = cfg->width + cfg->hfp + h_bp;
@@ -212,6 +272,7 @@ static int suniv_tcon_set_mode(const struct device *dev)
 	uint32_t video_pll;
 	uint32_t div;
 	uint32_t pol;
+	uint32_t frm;
 	int ret;
 
 	ret = clock_control_get_rate(cfg->clock_dev,
@@ -247,7 +308,10 @@ static int suniv_tcon_set_mode(const struct device *dev)
 	suniv_tcon_write(dev, TCON0_HV_IF, 0U);
 	suniv_tcon_write(dev, TCON0_CPU_IF, 0U);
 
-	/* 16 bpp RGB565 -> RGB666 dither, as in the reference BSP. */
+	/* FRM (dither) seed/table values from the reference BSP.  The TCON
+	 * converts the DEBE 8-bit channels to the panel bus: rgb565 sets the
+	 * R/B 5-bit mode (G stays 6-bit), rgb666 only enables dithering, and
+	 * rgb888 disables it entirely. */
 	for (uint32_t i = 0U; i < 6U; i++) {
 		suniv_tcon_write(dev, 0x14U + 4U * i, 0x11111111U);
 	}
@@ -255,7 +319,9 @@ static int suniv_tcon_set_mode(const struct device *dev)
 	suniv_tcon_write(dev, 0x30U, 0x15151111U);
 	suniv_tcon_write(dev, 0x34U, 0x57575555U);
 	suniv_tcon_write(dev, 0x38U, 0x7f7f7777U);
-	suniv_tcon_write(dev, TCON_FRM_CTL, BIT(31) | (5U << 4));
+	frm = suniv_tcon_default_frm_ctl(cfg);
+	suniv_tcon_write(dev, TCON_FRM_CTL, frm);
+	data->dither_enabled = (frm != 0U);
 
 	pol = 0U;
 	/* TCON0_IO_POL bits 25/24 are inversion controls, not positive-edge
@@ -295,9 +361,12 @@ static void suniv_debe_set_mode(const struct device *dev)
 	suniv_debe_write(dev, DEBE_LAYER0_SIZE,
 			 ((uint32_t)(cfg->height - 1U) << 16) | (cfg->width - 1U));
 	suniv_debe_write(dev, DEBE_LAYER0_POS, 0U);
-	suniv_debe_write(dev, DEBE_LAYER0_STRIDE, (uint32_t)cfg->width * 16U);
+	suniv_debe_write(dev, DEBE_LAYER0_STRIDE,
+			 (uint32_t)cfg->width * cfg->bytes_per_pixel * 8U);
 	suniv_debe_write(dev, DEBE_LAYER0_ATTR0, 0U);
-	suniv_debe_write(dev, DEBE_LAYER0_ATTR1, (0x05U << 8));
+	suniv_debe_write(dev, DEBE_LAYER0_ATTR1,
+			 ((uint32_t)cfg->debe_fbfmt << 8) |
+				 (cfg->bgr_order ? DEBE_LAYER0_ATTR1_BGR_SWAP : 0U));
 	suniv_debe_write(dev, DEBE_REG_CTRL, DEBE_REG_LOAD_START);
 	suniv_debe_write(dev, DEBE_MODE, DEBE_MODE_EN | DEBE_MODE_START);
 }
@@ -359,11 +428,50 @@ static int suniv_debe_recover_front(const struct device *dev)
 	return suniv_debe_wait_load(dev, DEBE_RECOVERY_TIMEOUT_MS);
 }
 
+/*
+ * Leave the frontend path and put LAYER0 back into 1:1 RGB565 SDRAM scanout.
+ * The layer address register is deliberately left alone: it still holds the
+ * frame that was scanned before the frontend took over, and every caller
+ * (display_write/clear/present) programs a new address right after this, so
+ * the manual load that follows publishes the restored attributes together
+ * with the new buffer.  This is the reverse of the switch performed in
+ * suniv_display_present_rect().
+ */
+static void suniv_display_fe_leave_locked(const struct device *dev)
+{
+#if defined(CONFIG_DISPLAY_SUNIV_FE)
+	const struct suniv_display_config *cfg = dev->config;
+	struct suniv_display_data *data = dev->data;
+
+	if (!data->fe_active) {
+		return;
+	}
+	suniv_fe_stop(cfg->defe);
+	data->fe_active = false;
+	if (data->blanked || data->debe_fault) {
+		return;
+	}
+
+	suniv_debe_write(dev, DEBE_LAYER0_ATTR0, 0U);
+	suniv_debe_write(dev, DEBE_LAYER0_ATTR1,
+			 ((uint32_t)cfg->debe_fbfmt << 8) |
+				 (cfg->bgr_order ? DEBE_LAYER0_ATTR1_BGR_SWAP : 0U));
+	suniv_debe_write(dev, DEBE_LAYER0_SIZE,
+			 ((uint32_t)(cfg->height - 1U) << 16) | (cfg->width - 1U));
+	suniv_debe_write(dev, DEBE_LAYER0_POS, 0U);
+	suniv_debe_write(dev, DEBE_LAYER0_STRIDE,
+			 (uint32_t)cfg->width * cfg->bytes_per_pixel * 8U);
+#else
+	ARG_UNUSED(dev);
+#endif
+}
+
 static void suniv_display_fail_safe(const struct device *dev)
 {
 	struct suniv_display_data *data = dev->data;
 	int ret;
 
+	suniv_display_fe_leave_locked(dev);
 	data->debe_fault = true;
 	data->blanked = true;
 	suniv_debe_write(dev, DEBE_MODE, 0U);
@@ -460,7 +568,7 @@ static void suniv_display_sync_back(const struct device *dev)
 {
 	const struct suniv_display_config *cfg = dev->config;
 	struct suniv_display_data *data = dev->data;
-	size_t bytes = (size_t)cfg->width * cfg->height * 2U;
+	size_t bytes = (size_t)cfg->width * cfg->height * cfg->bytes_per_pixel;
 	int ret;
 
 	ret = suniv_display_dma_copy(dev, data->fb[data->back], data->fb[data->front], bytes);
@@ -478,7 +586,7 @@ static int suniv_display_write(const struct device *dev, const uint16_t x,
 {
 	const struct suniv_display_config *cfg = dev->config;
 	struct suniv_display_data *data = dev->data;
-	uint16_t *dst_base;
+	uint8_t *dst_base;
 	const uint8_t *src = buf;
 	size_t row_bytes;
 	int ret = 0;
@@ -495,13 +603,16 @@ static int suniv_display_write(const struct device *dev, const uint16_t x,
 	if (desc->pitch < desc->width) {
 		return -EINVAL;
 	}
-	if (desc->buf_size < (size_t)desc->pitch * desc->height * 2U) {
+	if (desc->buf_size <
+	    (size_t)desc->pitch * desc->height * cfg->bytes_per_pixel) {
 		return -EINVAL;
 	}
 
 	k_mutex_lock(&data->lock, K_FOREVER);
-	dst_base = data->fb[data->back] + (uint32_t)y * cfg->width + x;
-	row_bytes = (size_t)desc->width * 2U;
+	suniv_display_fe_leave_locked(dev);
+	dst_base = data->fb[data->back] +
+		   ((size_t)y * cfg->width + x) * cfg->bytes_per_pixel;
+	row_bytes = (size_t)desc->width * cfg->bytes_per_pixel;
 
 	if (x == 0U && desc->width == cfg->width &&
 	    desc->pitch == cfg->width && desc->height > 0U) {
@@ -515,8 +626,12 @@ static int suniv_display_write(const struct device *dev, const uint16_t x,
 		}
 	} else {
 		for (uint16_t row = 0U; row < desc->height; row++) {
-			memcpy(dst_base + (uint32_t)row * cfg->width,
-			       src + (size_t)row * desc->pitch * 2U, row_bytes);
+			memcpy(dst_base +
+				       (size_t)row * cfg->width *
+					       cfg->bytes_per_pixel,
+			       src + (size_t)row * desc->pitch *
+					     cfg->bytes_per_pixel,
+			       row_bytes);
 		}
 	}
 
@@ -525,7 +640,8 @@ static int suniv_display_write(const struct device *dev, const uint16_t x,
 	}
 
 	sys_cache_data_flush_range(data->fb[data->back],
-				   (size_t)cfg->width * cfg->height * 2U);
+				   (size_t)cfg->width * cfg->height *
+					   cfg->bytes_per_pixel);
 	if (data->blanked) {
 		/* Framebuffer content is retained off-screen; blanking_off()
 		 * will make this buffer the scanned frame. */
@@ -593,17 +709,19 @@ static int suniv_display_read(const struct device *dev, const uint16_t x,
 	    (uint32_t)x + desc->width > cfg->width ||
 	    (uint32_t)y + desc->height > cfg->height ||
 	    desc->pitch < desc->width ||
-	    desc->buf_size < (size_t)desc->pitch * desc->height * 2U) {
+	    desc->buf_size <
+		    (size_t)desc->pitch * desc->height * cfg->bytes_per_pixel) {
 		return -EINVAL;
 	}
 
-	const uint16_t *fb = data->blanked ? data->fb[data->back] :
+	const uint8_t *fb = data->blanked ? data->fb[data->back] :
 					     data->fb[data->front];
 
 	for (uint16_t row = 0U; row < desc->height; row++) {
-		memcpy(dst + (size_t)row * desc->pitch * 2U,
-		       fb + (uint32_t)(y + row) * cfg->width + x,
-		       (size_t)desc->width * 2U);
+		memcpy(dst + (size_t)row * desc->pitch * cfg->bytes_per_pixel,
+		       fb + ((size_t)(y + row) * cfg->width + x) *
+				    cfg->bytes_per_pixel,
+		       (size_t)desc->width * cfg->bytes_per_pixel);
 	}
 	return 0;
 }
@@ -619,9 +737,12 @@ static int suniv_display_clear(const struct device *dev)
 	}
 
 	k_mutex_lock(&data->lock, K_FOREVER);
-	memset(data->fb[data->back], 0, (size_t)cfg->width * cfg->height * 2U);
+	suniv_display_fe_leave_locked(dev);
+	memset(data->fb[data->back], 0,
+	       (size_t)cfg->width * cfg->height * cfg->bytes_per_pixel);
 	sys_cache_data_flush_range(data->fb[data->back],
-				   (size_t)cfg->width * cfg->height * 2U);
+				   (size_t)cfg->width * cfg->height *
+					   cfg->bytes_per_pixel);
 
 	if (data->blanked) {
 		data->frame_count++;
@@ -673,6 +794,239 @@ static void *suniv_display_get_framebuffer(const struct device *dev)
 	return data->fb[data->back];
 }
 
+/*
+ * Zero-copy scanout of a producer-owned buffer (for example a CSI capture
+ * buffer).  The swap uses the same VSYNC handshake and manual DEBE load as
+ * display_write(), but it does not touch the internal framebuffers.  Once
+ * this function returns, DEBE is scanning fb, so the caller must not write
+ * that buffer again until a later present has moved scanout to another one.
+ */
+int suniv_display_present(const struct device *dev, const void *fb)
+{
+	const struct suniv_display_config *cfg = dev->config;
+	struct suniv_display_data *data;
+	int ret = 0;
+
+	if (dev == NULL || fb == NULL) {
+		return -EINVAL;
+	}
+
+	data = dev->data;
+	if (!data->started) {
+		return -EAGAIN;
+	}
+
+	k_mutex_lock(&data->lock, K_FOREVER);
+	suniv_display_fe_leave_locked(dev);
+	if (data->blanked) {
+		ret = -EAGAIN;
+		goto out;
+	}
+	if (data->debe_fault) {
+		ret = -EIO;
+		goto out;
+	}
+
+	k_sem_reset(&data->vsync_sem);
+	if (k_sem_take(&data->vsync_sem,
+		       K_MSEC(CONFIG_DISPLAY_SUNIV_VSYNC_TIMEOUT_MS)) != 0) {
+		data->vsync_timeouts++;
+		data->frame_drops++;
+		ret = -ETIMEDOUT;
+		goto out;
+	}
+
+	/* DEBE reads the external frame through the memory bus, so a buffer
+	 * written by the CPU must be cleaned from the data cache first.  This
+	 * is a plain clean: producers that wrote DRAM directly (for example
+	 * the CSI) are unaffected. */
+	sys_cache_data_flush_range((void *)fb,
+				   (size_t)cfg->width * cfg->height *
+					   cfg->bytes_per_pixel);
+
+	ret = suniv_debe_set_address(dev, fb, true);
+	if (ret != 0) {
+		data->debe_load_timeouts++;
+		data->frame_drops++;
+		LOG_WRN("DEBE load timeout; external frame not committed");
+		if (suniv_debe_recover_front(dev) != 0) {
+			LOG_ERR("DEBE recovery failed; display stopped");
+			suniv_display_fail_safe(dev);
+		}
+		ret = -ETIMEDOUT;
+		goto out;
+	}
+
+	data->frame_count++;
+	data->swap_count++;
+out:
+	k_mutex_unlock(&data->lock);
+	return ret;
+}
+
+/*
+ * Scaled presentation through the DE1.0 frontend.
+ *
+ * The frontend reads the source from SDRAM, scales it and streams packed
+ * XRGB8888 into DEBE LAYER0 through the layer's video channel
+ * (LAY_ATT_CTRL_REG0 bit 1, manual 5.3.5.23).  It replaces LAYER0's SDRAM
+ * source rather than stacking on another layer: the manual allows only one
+ * layer in video-channel mode, and Linux' sun4i_backend_update_layer_frontend()
+ * programs the same bit on the plane's own layer and skips its buffer
+ * address/line-width registers.  LAYER0 keeps its pipe/priority, so the 1:1
+ * path and the scaled path are two sources for the same layer and switch
+ * cleanly through the manual DEBE load.
+ */
+int suniv_display_present_rect(const struct device *dev, const void *fb,
+			       uint32_t fmt, uint16_t src_w, uint16_t src_h,
+			       uint16_t dst_x, uint16_t dst_y,
+			       uint16_t dst_w, uint16_t dst_h)
+{
+	const struct suniv_display_config *cfg;
+	struct suniv_display_data *data;
+#if defined(CONFIG_DISPLAY_SUNIV_FE)
+	struct suniv_fe_frame frame = {0};
+	int ret;
+#endif
+
+	if (dev == NULL || fb == NULL) {
+		return -EINVAL;
+	}
+	cfg = dev->config;
+	data = dev->data;
+	if (!data->started) {
+		return -EAGAIN;
+	}
+
+	if (dst_w == 0U || dst_h == 0U ||
+	    (uint32_t)dst_x + dst_w > cfg->width ||
+	    (uint32_t)dst_y + dst_h > cfg->height) {
+		return -EINVAL;
+	}
+
+	if (fmt != SUNIV_DISPLAY_FMT_RGB565 && fmt != SUNIV_DISPLAY_FMT_YUYV) {
+		return -ENOTSUP;
+	}
+
+	/* Same size, same place, same format: keep the original zero-copy
+	 * DEBE scanout and leave the frontend off. */
+	if (fmt == SUNIV_DISPLAY_FMT_RGB565 &&
+	    cfg->bytes_per_pixel == 2U &&
+	    src_w == cfg->width && src_h == cfg->height &&
+	    dst_x == 0U && dst_y == 0U &&
+	    dst_w == cfg->width && dst_h == cfg->height) {
+		return suniv_display_present(dev, fb);
+	}
+
+#if !defined(CONFIG_DISPLAY_SUNIV_FE)
+	return -ENOTSUP;
+#else
+	ret = suniv_fe_check(fmt, src_w, src_h, dst_w, dst_h);
+	if (ret != 0) {
+		return ret;
+	}
+
+	k_mutex_lock(&data->lock, K_FOREVER);
+	if (data->blanked) {
+		ret = -EAGAIN;
+		goto out;
+	}
+	if (data->debe_fault) {
+		ret = -EIO;
+		goto out;
+	}
+
+	k_sem_reset(&data->vsync_sem);
+	if (k_sem_take(&data->vsync_sem,
+		       K_MSEC(CONFIG_DISPLAY_SUNIV_VSYNC_TIMEOUT_MS)) != 0) {
+		data->vsync_timeouts++;
+		data->fe_errors++;
+		ret = -ETIMEDOUT;
+		goto out;
+	}
+
+	if (fmt == SUNIV_DISPLAY_FMT_YUYV) {
+		/* The frontend reads the packed source through the memory bus,
+		 * not through the CPU cache, so clean any dirty lines first. */
+		sys_cache_data_flush_range((void *)fb, (size_t)src_w * src_h * 2U);
+		frame.src_addr = (uint32_t)(uintptr_t)fb;
+		frame.src_stride = (uint32_t)src_w * 2U;
+		frame.fmt = SUNIV_FE_INPUT_YUYV;
+	} else {
+		size_t bytes = suniv_fe_xrgb8888_bytes(src_w, src_h);
+
+		if (bytes > data->fe_scratch_size) {
+			void *scratch = k_aligned_alloc(32U, bytes);
+
+			if (scratch == NULL) {
+				LOG_ERR("DEFE staging buffer allocation failed (%u bytes)",
+					(uint32_t)bytes);
+				data->fe_errors++;
+				ret = -ENOMEM;
+				goto out;
+			}
+			if (data->fe_scratch != NULL) {
+				k_free(data->fe_scratch);
+			}
+			data->fe_scratch = scratch;
+			data->fe_scratch_size = bytes;
+		}
+
+		suniv_fe_convert_rgb565(fb, data->fe_scratch, src_w, src_h);
+		sys_cache_data_flush_range(data->fe_scratch, bytes);
+		frame.src_addr = (uint32_t)(uintptr_t)data->fe_scratch;
+		frame.src_stride = (uint32_t)src_w * 4U;
+		frame.fmt = SUNIV_FE_INPUT_XRGB8888;
+		data->fe_conversions++;
+	}
+	frame.src_w = src_w;
+	frame.src_h = src_h;
+	frame.dst_w = dst_w;
+	frame.dst_h = dst_h;
+
+	if (!data->fe_active) {
+		suniv_fe_start(cfg->defe);
+		data->fe_active = true;
+	}
+	suniv_fe_program_frame(cfg->defe, &frame);
+
+	/* LAYER0 consumes the frontend stream; its size/position describe the
+	 * destination rectangle on the panel.  FBFMT is XRGB8888 because the
+	 * frontend output stage always produces packed 32-bit RGB. */
+	suniv_debe_write(dev, DEBE_LAYER0_ATTR0, DEBE_LAYER0_ATTR0_VDOEN);
+	suniv_debe_write(dev, DEBE_LAYER0_ATTR1,
+			 DEBE_LAYER0_ATTR1_XRGB8888 |
+				 (cfg->bgr_order ? DEBE_LAYER0_ATTR1_BGR_SWAP : 0U));
+	suniv_debe_write(dev, DEBE_LAYER0_SIZE,
+			 ((uint32_t)(dst_h - 1U) << 16) | (dst_w - 1U));
+	suniv_debe_write(dev, DEBE_LAYER0_POS,
+			 ((uint32_t)dst_y << 16) | dst_x);
+	suniv_debe_write(dev, DEBE_REG_CTRL,
+			 DEBE_REG_LOAD_MANUAL | DEBE_REG_LOAD_START);
+	ret = suniv_debe_wait_load(dev, DEBE_LOAD_TIMEOUT_MS);
+	if (ret != 0) {
+		data->debe_load_timeouts++;
+		data->frame_drops++;
+		data->fe_errors++;
+		LOG_WRN("DEBE load timeout; scaled frame not committed");
+		suniv_display_fe_leave_locked(dev);
+		if (suniv_debe_recover_front(dev) != 0) {
+			LOG_ERR("DEBE recovery failed; display stopped");
+			suniv_display_fail_safe(dev);
+		}
+		ret = -ETIMEDOUT;
+		goto out;
+	}
+
+	data->fe_frames++;
+	data->frame_count++;
+	data->swap_count++;
+out:
+	k_mutex_unlock(&data->lock);
+	return ret;
+#endif
+}
+
 static int suniv_display_set_brightness(const struct device *dev,
 					const uint8_t brightness)
 {
@@ -700,12 +1054,15 @@ static void suniv_display_get_capabilities(const struct device *dev,
 					   struct display_capabilities *caps)
 {
 	const struct suniv_display_config *cfg = dev->config;
+	enum display_pixel_format fmt = (cfg->bytes_per_pixel == 3U) ?
+						PIXEL_FORMAT_RGB_888 :
+						PIXEL_FORMAT_RGB_565;
 
 	memset(caps, 0, sizeof(*caps));
 	caps->x_resolution = cfg->width;
 	caps->y_resolution = cfg->height;
-	caps->supported_pixel_formats = PIXEL_FORMAT_RGB_565;
-	caps->current_pixel_format = PIXEL_FORMAT_RGB_565;
+	caps->supported_pixel_formats = fmt;
+	caps->current_pixel_format = fmt;
 	caps->current_orientation = DISPLAY_ORIENTATION_NORMAL;
 	caps->screen_info = 0U;
 }
@@ -713,8 +1070,12 @@ static void suniv_display_get_capabilities(const struct device *dev,
 static int suniv_display_set_pixel_format(const struct device *dev,
 					  const enum display_pixel_format format)
 {
-	ARG_UNUSED(dev);
-	return format == PIXEL_FORMAT_RGB_565 ? 0 : -ENOTSUP;
+	const struct suniv_display_config *cfg = dev->config;
+	enum display_pixel_format current = (cfg->bytes_per_pixel == 3U) ?
+						    PIXEL_FORMAT_RGB_888 :
+						    PIXEL_FORMAT_RGB_565;
+
+	return format == current ? 0 : -ENOTSUP;
 }
 
 static int suniv_display_set_orientation(const struct device *dev,
@@ -730,6 +1091,10 @@ static int suniv_display_blanking_on(const struct device *dev)
 	int ret;
 
 	k_mutex_lock(&data->lock, K_FOREVER);
+	/* Restore LAYER0 to RGB565 scanout before the output is stopped so a
+	 * later blanking_off() re-enables the 1:1 path, not a stalled FE
+	 * video channel. */
+	suniv_display_fe_leave_locked(dev);
 	ret = suniv_display_backlight_set(dev, 0U);
 	suniv_tcon_write(dev, TCON_GCTL, 0U);
 	suniv_tcon_write(dev, TCON0_IO_TRI, 0xffffffffU);
@@ -801,11 +1166,45 @@ int suniv_display_get_stats(const struct device *dev, struct suniv_display_stats
 	stats->frame_drops = data->frame_drops;
 	stats->dma_copy_count = data->dma_copy_count;
 	stats->dma_fallback_count = data->dma_fallback_count;
+	stats->fe_frames = data->fe_frames;
+	stats->fe_conversions = data->fe_conversions;
+	stats->fe_errors = data->fe_errors;
 	stats->front = data->front;
 	stats->back = data->back;
 	stats->brightness = data->brightness;
 	stats->blanked = data->blanked;
 	return 0;
+}
+
+int suniv_display_set_dither(const struct device *dev, bool enable)
+{
+	const struct suniv_display_config *cfg;
+	struct suniv_display_data *data;
+
+	if (dev == NULL) {
+		return -EINVAL;
+	}
+	cfg = dev->config;
+	data = dev->data;
+	if (!data->started) {
+		return -EAGAIN;
+	}
+
+	k_mutex_lock(&data->lock, K_FOREVER);
+	suniv_tcon_write(dev, TCON_FRM_CTL,
+			 enable ? suniv_tcon_frm_ctl_value(cfg) : 0U);
+	data->dither_enabled = enable;
+	k_mutex_unlock(&data->lock);
+	return 0;
+}
+
+bool suniv_display_get_dither(const struct device *dev)
+{
+	if (dev == NULL) {
+		return false;
+	}
+
+	return ((const struct suniv_display_data *)dev->data)->dither_enabled;
 }
 
 static DEVICE_API(display, suniv_display_api) = {
@@ -919,10 +1318,16 @@ static int suniv_display_init(const struct device *dev)
 		return ret;
 	}
 
-	memset(data->fb[0], 0, (size_t)cfg->width * cfg->height * 2U);
-	memset(data->fb[1], 0, (size_t)cfg->width * cfg->height * 2U);
-	sys_cache_data_flush_range(data->fb[0], (size_t)cfg->width * cfg->height * 2U);
-	sys_cache_data_flush_range(data->fb[1], (size_t)cfg->width * cfg->height * 2U);
+	memset(data->fb[0], 0,
+	       (size_t)cfg->width * cfg->height * cfg->bytes_per_pixel);
+	memset(data->fb[1], 0,
+	       (size_t)cfg->width * cfg->height * cfg->bytes_per_pixel);
+	sys_cache_data_flush_range(data->fb[0],
+				   (size_t)cfg->width * cfg->height *
+					   cfg->bytes_per_pixel);
+	sys_cache_data_flush_range(data->fb[1],
+				   (size_t)cfg->width * cfg->height *
+					   cfg->bytes_per_pixel);
 
 	suniv_debe_set_mode(dev);
 	suniv_debe_set_address(dev, data->fb[0], false);
@@ -950,14 +1355,20 @@ static int suniv_display_init(const struct device *dev)
 	return 0;
 }
 
+/*
+ * 0 -> rgb565 (2 bytes/pixel), 1 -> rgb888 (3 bytes/pixel).  The binding
+ * guarantees the property exists and defaults to rgb565.
+ */
+#define SUNIV_FB_BPP(inst)	(2U + DT_INST_ENUM_IDX_OR(inst, framebuffer_format, 0))
+
 #define SUNIV_DISPLAY_INIT(inst)						\
 	PINCTRL_DT_INST_DEFINE(inst);						\
-	static uint16_t suniv_fb0_##inst[DT_INST_PROP(inst, width) *		\
-					 DT_INST_PROP(inst, height)]		\
-		__aligned(32);							\
-	static uint16_t suniv_fb1_##inst[DT_INST_PROP(inst, width) *		\
-					 DT_INST_PROP(inst, height)]		\
-		__aligned(32);							\
+	static uint8_t suniv_fb0_##inst[DT_INST_PROP(inst, width) *		\
+					DT_INST_PROP(inst, height) *		\
+					SUNIV_FB_BPP(inst)] __aligned(32);	\
+	static uint8_t suniv_fb1_##inst[DT_INST_PROP(inst, width) *		\
+					DT_INST_PROP(inst, height) *		\
+					SUNIV_FB_BPP(inst)] __aligned(32);	\
 	static const struct suniv_display_config suniv_display_cfg_##inst = {	\
 		.debe = DT_INST_REG_ADDR_BY_NAME(inst, debe),			\
 		.defe = DT_INST_REG_ADDR_BY_NAME(inst, defe),			\
@@ -980,6 +1391,9 @@ static int suniv_display_init(const struct device *dev)
 			    ())							\
 		.width = DT_INST_PROP(inst, width),				\
 		.height = DT_INST_PROP(inst, height),				\
+		.bytes_per_pixel = SUNIV_FB_BPP(inst),				\
+		.debe_fbfmt = (SUNIV_FB_BPP(inst) == 3U) ? 11U : 5U,		\
+		.bgr_order = (DT_INST_ENUM_IDX_OR(inst, rgb_order, 0) == 1),	\
 		.pixel_clock = DT_INST_PROP(inst, pixel_clock),			\
 		.hbp = DT_INST_PROP(inst, hsync_back_porch),			\
 		.hfp = DT_INST_PROP(inst, hsync_front_porch),			\
@@ -991,6 +1405,7 @@ static int suniv_display_init(const struct device *dev)
 		.vsync_low = DT_INST_PROP(inst, vsync_active_low),		\
 		.de_high = DT_INST_PROP(inst, de_active_high),			\
 		.pixclk_falling = DT_INST_PROP(inst, pixelclk_active_falling),	\
+		.panel_format = DT_INST_ENUM_IDX_OR(inst, panel_format, 0),	\
 		.default_brightness = DT_INST_PROP(inst, default_brightness),	\
 		.has_dma = DT_INST_DMAS_HAS_NAME(inst, copy),			\
 		.dma = COND_CODE_1(DT_INST_DMAS_HAS_NAME(inst, copy),		\
