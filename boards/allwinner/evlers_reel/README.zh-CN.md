@@ -51,21 +51,4 @@ boards/allwinner/evlers_reel/
 构建目标：`evlers_reel`（SoC 限定 `f1c100s`）。
 
 Bootloader 工作区 profile：`meta/bootloader/evlers_reel/`（UART2 控制台
-PE7/PE8，固定 `0x100000` 应用/container 布局）。
-
-## 状态
-
-下表的实测结果为 Evlers Reel 实机验证结果。
-
-| 项目 | 状态 |
-| --- | --- |
-| 板级 DTS/defconfig、UART2 控制台、SPI NOR、TWI0、FEL RAM 构建 | 2026-12-03 启动/串口已验证 |
-| 背光 PWM（PE6/PWM1） | 驱动 + 示例；现场确认 0/100% 与 1 kHz 正常，示波器波形正常 |
-| RGB 显示、ST7701S、TCON/DEBE、VSYNC 双缓冲 | 驱动 + 示例；画面、消隐、DEBE 超时、DDMA4 均已验证 |
-| 内部音频 codec、录放 DMA、NS4150B 静音 | 驱动 + 示例；DMA/ADC 计数和音量/静音通过；声学细节待确认 |
-| TF 卡、4-bit SDC0、PE4 卡检测 | 驱动 + DTS；4-bit SDC0，PE4 卡检测 |
-| LVGL v9.6.0 应用 | 后续单独示例，暂缓 |
-
-2026-12-03 Evlers Reel 已从 FEL 加载 32 MiB F1C100S RAM 镜像，`bootinfo`
-输出 `DRAM: 32 MiB`，shell `fel` 可回到 Boot ROM，`xfel version` 能重新识别。
-显示、音频和 PWM 均通过 FEL RAM 运行；本轮测试未写 NOR，未动产品存储。
+PE7（TX）/ PE8（RX），固定 `0x100000` 应用/container 布局）。

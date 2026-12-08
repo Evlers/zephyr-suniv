@@ -15,6 +15,10 @@ Lichee Pi Nano board support inside the `zephyr-suniv` module.
 - SD card: SDC0, 4-bit, PF2 (CLK) / PF3 (CMD) / PF1 (D0) / PF0 (D1) /
   PF5 (D2) / PF4 (D3), pinmux function 2
 - USB: MUSB OTG
+- LCD: RGB666 18-bit connector, PD0..PD17 data and PD18..PD21 timing
+  (`lcd_rgb666_pins`); the panel timing and framebuffer format are provided
+  by the display sample overlay, not the board DTS; the panel backlight is
+  board-specific
 - Watchdog: suniv WDT at `0x01C20CA0`, 1-16 s intervals, SoC reset
 - Flash layout: bootloader `0x000000`-`0x00ffff`, application image
   `0x100000`-`0x8fffff`, storage partition `0x900000`-`0xffffff`
@@ -46,13 +50,3 @@ boards/allwinner/lichee_nano/
   PE2 is the USB OTG ID detect pin, so it is not a free GPIO.
 - TWI0 is routed to the on-board U4 NS2009 at 0x48 on PE12 (SDA) /
   PE11 (SCL), pinmux function 3. PD0/PD12 are LCD_D2/LCD_D18 nets.
-
-## Test status
-
-- Verified: UART0 console, SPI NOR/flash, SD/MMC, DMA, GPIO API, I2C/NS2009
-  with 100/400 kHz, repeated START, async callback and recovery, counter,
-  watchdog feed/reset/disable, USB CDC/MSC/HID, LittleFS;
-- USB host mode verified with a SanDisk 128 GB U disk: HS MSC enumeration,
-  FAT32 read-only mount, directory/file reads and hot-plug recovery;
-- GPIO edge-interrupt self-test passed on PD0 (`irq_count=7`), with UART0 RX
-  left on PE0.

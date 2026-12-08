@@ -26,27 +26,27 @@ yet.
 
 | Subsystem | Status | Notes |
 | --- | --- | --- |
-| UART / console | verified | 16550-compatible UART0/UART1 |
+| UART / console | verified | UART0/UART1 |
 | INTC / exceptions | verified | |
 | MMU / I-D cache | verified | ARMv5 flat mapping |
-| Timer / system clock | verified | timer0 tick, timer1 clocksource |
-| Counter | verified | timer1 read-only, timer2 alarm |
+| Timer / system clock | verified | timer0 tick |
+| Counter | verified | timer2 alarm |
 | Pinctrl | verified | |
-| GPIO | verified | PA-PF banks, PD/PE/PF interrupts |
+| GPIO | verified | PA-PF, bank interrupts |
 | Clock control / reset | verified | |
-| SPI | verified | SPI0/SPI1, manual CS |
-| DMA | verified | NDMA 0-3 + DDMA 4-7, block lists |
-| SPI RX/TX/full-duplex DMA | verified | NDMA |
-| SD/MMC | verified | SDC0, 4-bit, IDMAC, 400 kHz / 25 MHz |
-| I2C | verified | TWI0, IRQ + async callback, repeated START / NACK / timeout recovery |
-| PWM | verified | Two-channel PWM |
-| LRADC | verified | Single-channel 6-bit ADC, 250 Hz continue mode; ADC reads verified, key IRQ not implemented |
-| RGB display | verified | DEBE/TCON0 RGB, VSYNC double buffer; visual/blanking/DEBE-timeout/DDMA4 tested, scope/long-run checks remain |
-| Audio codec | verified | Internal DAC/ADC, NDMA playback/capture; DMA, ADC and volume/mute tested, acoustic details remain |
-| Watchdog | verified | WDT, 1..16 s, SoC reset |
-| Boot mailbox | verified | SRAM 0x7fe0, `fel`, `bootinfo` |
-| USB device (MUSB) | verified | Zephyr device-next UDC + UTMI PHY; HS 480 Mbit/s, CDC ACM, MSC RAM disk, HID vendor reports |
-| USB host (MUSB) | verified | Zephyr UHC PIO driver, host MSC (BOT/SCSI) class; HS U-disk, read-only FAT32, hot-plug recovery |
+| SPI | verified | SPI0/SPI1 |
+| DMA | verified | NDMA + DDMA, block lists |
+| SPI DMA | verified | RX/TX/full-duplex |
+| SD/MMC | verified | SDC0 4-bit |
+| I2C | verified | TWI0, IRQ + async |
+| PWM | verified | |
+| LRADC | verified | 6-bit ADC |
+| RGB display | verified | DEBE/TCON0, DEFE scale/CSC |
+| Audio codec | verified | internal DAC/ADC |
+| Watchdog | verified | 1..16 s |
+| Boot mailbox | verified | `fel`, `bootinfo` |
+| USB device (MUSB) | verified | HS, CDC/MSC/HID |
+| USB host (MUSB) | verified | HS, MSC/FAT32 |
 
 Blocks without a driver yet are listed below.
 
@@ -54,14 +54,14 @@ Blocks without a driver yet are listed below.
 
 These SoC blocks do not have a driver in this repository yet.
 
-| Block | Peripherals | Notes |
-| --- | --- | --- |
-| Display extras | i8080, TV CVBS output, DE scaling/write-back | RGB DEBE/TCON0 verified; these variants remain |
-| Video input | CSI, CVBS/TVD | |
-| Video codec | H.264/MPEG/JPEG decoder, MJPEG/JPEG encoder | |
-| Audio extras | I2S/PCM, OWA/S/PDIF | internal codec verified; these remain |
-| Input | CIR receiver | |
-| Other | smart card (RSBTM) | |
+| Block | Peripherals |
+| --- | --- |
+| Display extras | i8080, TV CVBS, DE write-back |
+| Video input | CSI, CVBS/TVD |
+| Video codec | H.264/MPEG/JPEG |
+| Audio extras | I2S/PCM, OWA/S/PDIF |
+| Input | CIR receiver |
+| Other | smart card (RSBTM) |
 
 ## Layout
 

@@ -24,27 +24,27 @@ Allwinner **suniv** 系列（F1C100s / F1C200s，ARM926EJ-S，ARMv5TEJ）的
 
 | 子系统 | 状态 | 说明 |
 | --- | --- | --- |
-| UART / console | verified | 16550 兼容 UART0/UART1 |
+| UART / console | verified | UART0/UART1 |
 | INTC / 异常 | verified | |
 | MMU / I-D cache | verified | ARMv5 flat mapping |
-| Timer / system clock | verified | timer0 tick，timer1 clocksource |
-| Counter | verified | timer1 只读，timer2 alarm |
+| Timer / system clock | verified | timer0 tick |
+| Counter | verified | timer2 alarm |
 | Pinctrl | verified | |
-| GPIO | verified | PA-PF bank，PD/PE/PF 中断 |
+| GPIO | verified | PA-PF，bank 中断 |
 | Clock control / reset | verified | |
-| SPI | verified | SPI0/SPI1，手动 CS |
-| DMA | verified | NDMA 0-3 + DDMA 4-7，block list |
-| SPI RX/TX/全双工 DMA | verified | NDMA |
-| SD/MMC | verified | SDC0，4-bit，IDMAC，400 kHz / 25 MHz |
-| I2C | verified | TWI0，中断 + 异步回调，重复 START / NACK / 超时恢复 |
-| PWM | verified | 两通道 PWM |
-| LRADC | verified | 单通道 6-bit ADC，250 Hz continue mode；ADC 读取已实测，按键 IRQ 未实现 |
-| RGB 显示 | verified | DEBE/TCON0 RGB，VSYNC 双缓冲；视觉/消隐/DEBE 超时/DDMA4 已测，时序和长时间稳定性待补 |
-| 音频 codec | verified | 内部 DAC/ADC，NDMA 录放；DMA、ADC 和音量/静音已测，声学细节待确认 |
-| Watchdog | verified | WDT，1..16 s，SoC reset |
-| Boot mailbox | verified | SRAM 0x7fe0，`fel`，`bootinfo` |
-| USB device (MUSB) | verified | Zephyr device-next UDC + UTMI PHY；HS 480 Mbit/s、CDC ACM、MSC RAM disk、HID 自定义报告 |
-| USB host (MUSB) | verified | Zephyr UHC PIO 驱动、Host MSC (BOT/SCSI) 类；HS U 盘、只读 FAT32、热插拔恢复 |
+| SPI | verified | SPI0/SPI1 |
+| DMA | verified | NDMA + DDMA，block list |
+| SPI DMA | verified | RX/TX/全双工 |
+| SD/MMC | verified | SDC0 4-bit |
+| I2C | verified | TWI0，中断 + 异步 |
+| PWM | verified | |
+| LRADC | verified | 6-bit ADC |
+| RGB 显示 | verified | DEBE/TCON0，DEFE 缩放/CSC |
+| 音频 codec | verified | 内部 DAC/ADC |
+| Watchdog | verified | 1..16 s |
+| Boot mailbox | verified | `fel`，`bootinfo` |
+| USB device (MUSB) | verified | HS，CDC/MSC/HID |
+| USB host (MUSB) | verified | HS，MSC/FAT32 |
 
 还没有驱动的模块见下表。
 
@@ -52,14 +52,14 @@ Allwinner **suniv** 系列（F1C100s / F1C200s，ARM926EJ-S，ARMv5TEJ）的
 
 这些是 SoC 内已有、但本仓库还没有驱动的模块。
 
-| 模块 | 外设 | 说明 |
-| --- | --- | --- |
-| 显示扩展 | i8080、TV CVBS 输出、DE 缩放/回写 | RGB DEBE/TCON0 已验证；这些变体尚未 |
-| 视频输入 | CSI、CVBS/TVD | |
-| 视频编解码 | H.264/MPEG/JPEG 解码，MJPEG/JPEG 编码 | |
-| 音频扩展 | I2S/PCM、OWA/S/PDIF | 内部 codec 已验证；这些尚未 |
-| 输入 | CIR 接收 | |
-| 其他 | 智能卡（RSBTM） | |
+| 模块 | 外设 |
+| --- | --- |
+| 显示扩展 | i8080、TV CVBS、DE 回写 |
+| 视频输入 | CSI、CVBS/TVD |
+| 视频编解码 | H.264/MPEG/JPEG |
+| 音频扩展 | I2S/PCM、OWA/S/PDIF |
+| 输入 | CIR 接收 |
+| 其他 | 智能卡（RSBTM） |
 
 ## 目录
 

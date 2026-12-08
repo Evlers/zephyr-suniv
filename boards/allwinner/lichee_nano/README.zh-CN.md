@@ -15,6 +15,9 @@
 - SD 卡：SDC0，4-bit，PF2（CLK）/ PF3（CMD）/ PF1（D0）/ PF0（D1）/
   PF5（D2）/ PF4（D3），引脚复用功能 2
 - USB：MUSB OTG
+- LCD：RGB666 18-bit 接口，PD0..PD17 数据线、PD18..PD21 时序线
+  （`lcd_rgb666_pins`）；面板时序和 framebuffer 格式由 display 示例
+  overlay 提供，不在板级 DTS 中；面板背光由板级硬件决定
 - 看门狗：suniv WDT，基址 `0x01C20CA0`，1–16 s 档位，SoC reset
 - Flash 布局：bootloader `0x000000`–`0x00ffff`，应用镜像
   `0x100000`–`0x8fffff`，storage 分区 `0x900000`–`0xffffff`
@@ -45,12 +48,3 @@ boards/allwinner/lichee_nano/
   不是空闲 GPIO。
 - TWI0 通过 PE12（SDA）/ PE11（SCL）连接到板载 U4 NS2009（0x48），
   引脚复用功能 3。PD0/PD12 是 LCD_D2/LCD_D18。
-
-## 测试状态
-
-- 已验证：UART0 控制台、SPI NOR/Flash、SD/MMC、DMA、GPIO API、I2C/NS2009
-  （100/400 kHz、重复 START、异步回调和恢复）、counter、看门狗喂狗/复位/
-  disable、USB CDC/MSC/HID、LittleFS；
-- USB host 模式已用 SanDisk 128 GB U 盘验证：HS MSC 枚举、FAT32 只读挂载、
-  目录/文件读取和热插拔恢复；
-- GPIO 边沿中断自测已在 PD0 通过（`irq_count=7`），UART0 RX 仍在 PE0。

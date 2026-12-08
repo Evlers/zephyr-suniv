@@ -55,23 +55,4 @@ boards/allwinner/evlers_reel/
 Build target: `evlers_reel` (SoC qualifier `f1c100s`).
 
 Bootloader workspace profile: `meta/bootloader/evlers_reel/` (UART2 console
-PE7/PE8, fixed `0x100000` application/container layout).
-
-## Status
-
-The measured results below were verified on Evlers Reel hardware.
-
-| Area | Status |
-| --- | --- |
-| Board DTS/defconfig, UART2 console, SPI NOR, TWI0, FEL RAM build | boot/UART verified 2026-12-03 |
-| Backlight PWM (PE6/PWM1) | driver + sample; visual off/on, 1 kHz and scope waveform confirmed |
-| RGB display, ST7701S, TCON/DEBE, VSYNC double buffer | driver + sample; visual, blanking, DEBE-timeout and DDMA4 verified |
-| Internal audio codec, playback/capture DMA, NS4150B mute | driver + sample; DMA/ADC counters and volume/mute pass; acoustic details pending |
-| TF card, 4-bit SDC0, PE4 card detect | driver + DTS; 4-bit SDC0 with PE4 card detect |
-| LVGL v9.6.0 application | deferred to a later separate sample |
-
-On 2026-12-03 Evlers Reel booted a 32 MiB F1C100S FEL RAM image, `bootinfo`
-reported `DRAM: 32 MiB`, and the shell `fel` command returned to the Boot ROM;
-`xfel version` then detected the device again. Display, audio and PWM were
-exercised from FEL RAM; during that run no NOR or product-storage write was
-performed.
+PE7 (TX) / PE8 (RX), fixed `0x100000` application/container layout).
