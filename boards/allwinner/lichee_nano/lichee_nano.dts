@@ -93,6 +93,106 @@
 			allwinner,drive-level = <2>;
 		};
 	};
+
+	/*
+	 * 18-bit RGB666 LCD bus: PD0..PD17 data and PD18..PD21 timing.
+	 *
+	 * F1C200s maps PD0..PD17 to LCD_D2..D7, D10..D15 and D18..D23;
+	 * together with the timing pins this is the full RGB666 interface.
+	 * On the Nano, TWI0 is on PE11/PE12, so PD0/PD12 are available for
+	 * LCD_D2/LCD_D18.  A true RGB888 panel would additionally need
+	 * LCD_D0/D1, D8/D9 and D16/D17 on PE0..PE5 function 3; those pins
+	 * carry UART0 and the USB OTG ID on this board and are not used here.
+	 */
+	lcd_rgb666_pins: lcd-rgb666-pins {
+		lcd_data_low {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 0, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 1, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 2, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 3, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 4, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 5, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 6, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 7, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 8, 2)>;
+			bias-disable;
+			allwinner,drive-level = <2>;
+		};
+		lcd_data_high {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 9, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 10, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 11, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 12, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 13, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 14, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 15, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 16, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 17, 2)>;
+			bias-disable;
+			allwinner,drive-level = <2>;
+		};
+		lcd_control {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 18, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 19, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 20, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 21, 2)>;
+			bias-disable;
+			allwinner,drive-level = <2>;
+		};
+	};
+
+	/*
+	 * Optional true 24-bit RGB888 route: the full PD0..PD17 group plus
+	 * PE0..PE5 function 3 for LCD_D0/D1, D8/D9 and D16/D17.
+	 *
+	 * PE0/PE1 are the UART0 console pins and PE2 is the USB OTG ID detect
+	 * pin on this board, so this group is only selected by an explicit
+	 * overlay that disables uart0 (console moves to UART1 on PA2/PA3).
+	 * The Nano LCD connector is 18-bit and samples D2..D23 only; the six
+	 * PE lines matter only on a true 24-bit panel.
+	 */
+	lcd_rgb888_pins: lcd-rgb888-pins {
+		lcd_data_main {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 0, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 1, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 2, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 3, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 4, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 5, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 6, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 7, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 8, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 9, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 10, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 11, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 12, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 13, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 14, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 15, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 16, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 17, 2)>;
+			bias-disable;
+			allwinner,drive-level = <2>;
+		};
+		lcd_data_extra {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PE, 0, 3)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PE, 1, 3)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PE, 2, 3)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PE, 3, 3)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PE, 4, 3)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PE, 5, 3)>;
+			bias-disable;
+			allwinner,drive-level = <2>;
+		};
+		lcd_control {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 18, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 19, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 20, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 21, 2)>;
+			bias-disable;
+			allwinner,drive-level = <2>;
+		};
+	};
 };
 
 &uart0 {
@@ -152,3 +252,4 @@
 		};
 	};
 };
+
