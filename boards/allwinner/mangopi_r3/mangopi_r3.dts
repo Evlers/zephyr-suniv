@@ -76,6 +76,111 @@
 		};
 	};
 
+	/*
+	 * 16-bit RGB565 LCD bus: PD1..PD11 and PD13..PD21, raw PIO mux 2.
+	 *
+	 * The F1C200s User Manual (V1.2) PD_CFG0..PD_CFG3 tables
+	 * (pages 122-125) list "010: LCD_xxx" for every pin in this group;
+	 * Linux pinctrl-suniv-f1c100s.c names the same function 0x2 "lcd".
+	 * Signal mapping: PD1..PD11 = LCD_D3..LCD_D15,
+	 * PD13..PD17 = LCD_D19..LCD_D23 (16 data lines for RGB565),
+	 * PD18..PD21 = LCD_CLK/LCD_DE/LCD_HSYNC/LCD_VSYNC.
+	 *
+	 * The other two 18-bit data lines are deliberately excluded: PD0 is
+	 * LCD_D2 / TWI0_SDA and PD12 is LCD_D18 / TWI0_SCK.  In the RGB666
+	 * mapping LCD_D7..D2 = B[7:2] and LCD_D23..D18 = R[7:2], so D2/D18
+	 * are the blue/red LSBs that RGB565 does not need.  TWI0 carries the
+	 * on-board NS2009 touch controller and the OV5640 camera, so the LCD
+	 * must never remux those pins.
+	 */
+	lcd_rgb565_pins: lcd-rgb565-pins {
+		lcd_data_low {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 1, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 2, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 3, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 4, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 5, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 6, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 7, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 8, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 9, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 10, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 11, 2)>;
+			bias-disable;
+			allwinner,drive-level = <2>;
+		};
+		lcd_data_high {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 13, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 14, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 15, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 16, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 17, 2)>;
+			bias-disable;
+			allwinner,drive-level = <2>;
+		};
+		lcd_control {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 18, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 19, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 20, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 21, 2)>;
+			bias-disable;
+			allwinner,drive-level = <2>;
+		};
+	};
+
+	/*
+	 * Optional true 24-bit RGB888 route: PD0..PD17 carry LCD_D2..D7,
+	 * D10..D15 and D18..D23; PE0..PE5 function 3 carry the missing
+	 * LCD_D0/D1, D8/D9 and D16/D17.  PD18..PD21 remain the timing pins.
+	 *
+	 * This group conflicts with TWI0 on PD0/PD12 and with CSI on PE0..PE5.
+	 * It is only selected by an explicit overlay that disables i2c0 (and
+	 * the camera is already stashed); the R3 LCD connector may not route
+	 * the six PE signals, so this is a build-only 24-bit template.
+	 */
+	lcd_rgb888_pins: lcd-rgb888-pins {
+		lcd_data_main {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 0, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 1, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 2, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 3, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 4, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 5, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 6, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 7, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 8, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 9, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 10, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 11, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 12, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 13, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 14, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 15, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 16, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 17, 2)>;
+			bias-disable;
+			allwinner,drive-level = <2>;
+		};
+		lcd_data_extra {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PE, 0, 3)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PE, 1, 3)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PE, 2, 3)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PE, 3, 3)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PE, 4, 3)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PE, 5, 3)>;
+			bias-disable;
+			allwinner,drive-level = <2>;
+		};
+		lcd_control {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 18, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 19, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 20, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PD, 21, 2)>;
+			bias-disable;
+			allwinner,drive-level = <2>;
+		};
+	};
+
 	/* SDC0 on PF0..PF5, mux function 2. */
 	mmc0_pins: mmc0-pins {
 		mmc0_clk {
@@ -156,3 +261,4 @@
 		};
 	};
 };
+
