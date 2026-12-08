@@ -33,6 +33,7 @@
 		zephyr,sram = &dram;
 		zephyr,flash-controller = &flash0;
 		zephyr,display = &display;
+		zephyr,touch = &gt911;
 	};
 
 	/*
@@ -216,6 +217,27 @@
 	pinctrl-0 = <&i2c0_pins>;
 	pinctrl-names = "default";
 	clock-frequency = <100000>;
+
+	/*
+	 * GT911 touch controller.  INT is PE10 (active high, 10K pull-up);
+	 * PE9 is the panel/touch shared active-low reset and is owned by the
+	 * panel control device.  This panel must run at the 0x5D I2C address:
+	 * at 0x14 it reports an empty configuration block and never scans.
+	 * The address is latched on the reset rising edge with INT low, so the
+	 * application must hold PE10 low across the panel reset before the
+	 * touch driver probes (see the LVGL example).  This node deliberately
+	 * has no reset-gpios: the touch driver only probes after the panel
+	 * reset.
+	 */
+	gt911: touchscreen@5d {
+		compatible = "goodix,gt911";
+		reg = <0x5d>;
+		irq-gpios = <&gpioe 10 GPIO_ACTIVE_HIGH>;
+		screen-width = <480>;
+		screen-height = <800>;
+		display = <&display>;
+		status = "okay";
+	};
 };
 
 &spi0 {
