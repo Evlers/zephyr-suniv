@@ -37,8 +37,12 @@ is deferred to a separate sample.
   display node's `backlight` phandle.
 - Audio: internal F1C100S codec (MICIN + HPL/HPR), NS4150B speaker amplifier
   enable on PE12, DAC and ADC use NDMA DRQ 0x0c.
-- TWI0: PD0 (SDA) / PD12 (SCL), function 3; PMIC/touch, not used by the
-  driver acceptance images.
+- TWI0: PD0 (SDA) / PD12 (SCL), function 3. The GT911 touch controller
+  shares the bus.  The GT911 must run at `0x5D`: the application holds INT
+  (PE10) low across the shared active-low PE9 reset to select that address
+  (see the LVGL example); at `0x14` the controller reports an empty
+  configuration block and does not scan for touches.  The node is part of
+  `evlers_reel.dts`.
 
 ## Board files
 
