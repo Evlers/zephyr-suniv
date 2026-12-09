@@ -66,6 +66,7 @@ LOG_MODULE_REGISTER(display_suniv, CONFIG_DISPLAY_LOG_LEVEL);
 #define DEBE_LAYER0_ATTR0_VDOEN	BIT(1)
 #define DEBE_LAYER0_ATTR1_RGB565	(0x05U << 8)
 #define DEBE_LAYER0_ATTR1_XRGB8888	(0x09U << 8)
+#define DEBE_LAYER0_ATTR1_ARGB8888	(0x0aU << 8)
 #define DEBE_LAYER0_ATTR1_RGB888	(0x0bU << 8)
 #define DEBE_LAYER0_ATTR1_BGR_SWAP	BIT(2)
 
@@ -119,7 +120,8 @@ struct suniv_display_config {
 	uint16_t width;
 	uint16_t height;
 	uint8_t bytes_per_pixel;
-	uint8_t debe_fbfmt;
+	uint16_t debe_fbfmt;
+	enum display_pixel_format pixel_format;
 	bool bgr_order;
 	uint32_t pixel_clock;
 	uint16_t hbp;
@@ -365,7 +367,7 @@ static void suniv_debe_set_mode(const struct device *dev)
 			 (uint32_t)cfg->width * cfg->bytes_per_pixel * 8U);
 	suniv_debe_write(dev, DEBE_LAYER0_ATTR0, 0U);
 	suniv_debe_write(dev, DEBE_LAYER0_ATTR1,
-			 ((uint32_t)cfg->debe_fbfmt << 8) |
+			 cfg->debe_fbfmt |
 				 (cfg->bgr_order ? DEBE_LAYER0_ATTR1_BGR_SWAP : 0U));
 	suniv_debe_write(dev, DEBE_REG_CTRL, DEBE_REG_LOAD_START);
 	suniv_debe_write(dev, DEBE_MODE, DEBE_MODE_EN | DEBE_MODE_START);
@@ -454,7 +456,7 @@ static void suniv_display_fe_leave_locked(const struct device *dev)
 
 	suniv_debe_write(dev, DEBE_LAYER0_ATTR0, 0U);
 	suniv_debe_write(dev, DEBE_LAYER0_ATTR1,
-			 ((uint32_t)cfg->debe_fbfmt << 8) |
+			 cfg->debe_fbfmt |
 				 (cfg->bgr_order ? DEBE_LAYER0_ATTR1_BGR_SWAP : 0U));
 	suniv_debe_write(dev, DEBE_LAYER0_SIZE,
 			 ((uint32_t)(cfg->height - 1U) << 16) | (cfg->width - 1U));
@@ -1054,15 +1056,12 @@ static void suniv_display_get_capabilities(const struct device *dev,
 					   struct display_capabilities *caps)
 {
 	const struct suniv_display_config *cfg = dev->config;
-	enum display_pixel_format fmt = (cfg->bytes_per_pixel == 3U) ?
-						PIXEL_FORMAT_RGB_888 :
-						PIXEL_FORMAT_RGB_565;
 
 	memset(caps, 0, sizeof(*caps));
 	caps->x_resolution = cfg->width;
 	caps->y_resolution = cfg->height;
-	caps->supported_pixel_formats = fmt;
-	caps->current_pixel_format = fmt;
+	caps->supported_pixel_formats = cfg->pixel_format;
+	caps->current_pixel_format = cfg->pixel_format;
 	caps->current_orientation = DISPLAY_ORIENTATION_NORMAL;
 	caps->screen_info = 0U;
 }
@@ -1071,11 +1070,8 @@ static int suniv_display_set_pixel_format(const struct device *dev,
 					  const enum display_pixel_format format)
 {
 	const struct suniv_display_config *cfg = dev->config;
-	enum display_pixel_format current = (cfg->bytes_per_pixel == 3U) ?
-						    PIXEL_FORMAT_RGB_888 :
-						    PIXEL_FORMAT_RGB_565;
 
-	return format == current ? 0 : -ENOTSUP;
+	return format == cfg->pixel_format ? 0 : -ENOTSUP;
 }
 
 static int suniv_display_set_orientation(const struct device *dev,
@@ -1355,11 +1351,15 @@ static int suniv_display_init(const struct device *dev)
 	return 0;
 }
 
-/*
- * 0 -> rgb565 (2 bytes/pixel), 1 -> rgb888 (3 bytes/pixel).  The binding
- * guarantees the property exists and defaults to rgb565.
- */
+/* The binding orders rgb565, rgb888 and argb8888 by bytes per pixel. */
 #define SUNIV_FB_BPP(inst)	(2U + DT_INST_ENUM_IDX_OR(inst, framebuffer_format, 0))
+#define SUNIV_FB_FORMAT(inst) \
+	((SUNIV_FB_BPP(inst) == 4U) ? PIXEL_FORMAT_ARGB_8888 : \
+	 (SUNIV_FB_BPP(inst) == 3U) ? PIXEL_FORMAT_RGB_888 : PIXEL_FORMAT_RGB_565)
+/* DEBE LAY0 attribute control 1, FBF[11:8], suniv TRM 5.3.5.27. */
+#define SUNIV_DEBE_FB_FORMAT(inst) \
+	((SUNIV_FB_BPP(inst) == 4U) ? DEBE_LAYER0_ATTR1_ARGB8888 : \
+	 (SUNIV_FB_BPP(inst) == 3U) ? DEBE_LAYER0_ATTR1_RGB888 : DEBE_LAYER0_ATTR1_RGB565)
 
 #define SUNIV_DISPLAY_INIT(inst)						\
 	PINCTRL_DT_INST_DEFINE(inst);						\
@@ -1392,7 +1392,8 @@ static int suniv_display_init(const struct device *dev)
 		.width = DT_INST_PROP(inst, width),				\
 		.height = DT_INST_PROP(inst, height),				\
 		.bytes_per_pixel = SUNIV_FB_BPP(inst),				\
-		.debe_fbfmt = (SUNIV_FB_BPP(inst) == 3U) ? 11U : 5U,		\
+		.debe_fbfmt = SUNIV_DEBE_FB_FORMAT(inst),			\
+		.pixel_format = SUNIV_FB_FORMAT(inst),				\
 		.bgr_order = (DT_INST_ENUM_IDX_OR(inst, rgb_order, 0) == 1),	\
 		.pixel_clock = DT_INST_PROP(inst, pixel_clock),			\
 		.hbp = DT_INST_PROP(inst, hsync_back_porch),			\

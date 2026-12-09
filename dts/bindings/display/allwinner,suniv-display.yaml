@@ -84,13 +84,17 @@ properties:
     enum:
       - "rgb565"
       - "rgb888"
+      - "argb8888"
     default: "rgb565"
     description: |
       DEBE layer and Display API framebuffer format.  rgb565 is 2 bytes per
       pixel; rgb888 is Zephyr PIXEL_FORMAT_RGB_888, i.e. 3 bytes per pixel
-      with B, G, R byte order in memory on little-endian targets.  The panel
-      bus format is selected separately by panel-format; the DEBE converts
-      the layer to the panel bus width.
+      with B, G, R byte order in memory.  argb8888 is Zephyr
+      PIXEL_FORMAT_ARGB_8888, with B, G, R, A bytes in memory.  The DEBE
+      layer uses FBF 0x0a and applies the per-pixel alpha in the alpha
+      blender; the layer-global alpha (ATTR0) is left disabled.  rgb565 and
+      rgb888 have no alpha channel and scan out opaquely.  The TCON
+      converts/dithers the layer for the bus selected by panel-format.
 
   rgb-order:
     type: string

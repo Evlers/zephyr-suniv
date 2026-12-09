@@ -282,6 +282,8 @@
 	pinctrl-names = "default";
 	width = <480>;
 	height = <800>;
+	panel-format = "rgb565";
+	framebuffer-format = "argb8888";
 	pixel-clock = <16000000>;
 	hsync-back-porch = <8>;
 	hsync-front-porch = <40>;
