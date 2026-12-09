@@ -54,11 +54,9 @@ LOG_MODULE_REGISTER(audio_suniv, CONFIG_AUDIO_CODEC_LOG_LEVEL);
 #define DAC_FIFO_MODE_SHIFT	24U
 #define DAC_FIFO_MODE_MASK	GENMASK(25, 24)
 #define DAC_FIFO_MODE_REPEAT	3U
+#define DAC_TX_TRIG_LEVEL	(0x0fU << 8)
 #define DAC_MONO_EN		BIT(6)
 #define DAC_DRQ_EN		BIT(4)
-#define DAC_IRQ_EN		BIT(3)
-#define DAC_UNDERRUN_IRQ_EN	BIT(2)
-#define DAC_OVERRUN_IRQ_EN	BIT(1)
 #define DAC_FIFO_FLUSH		BIT(0)
 
 #define DAC_FIFOS_TXE_INT	BIT(3)
@@ -71,11 +69,9 @@ LOG_MODULE_REGISTER(audio_suniv, CONFIG_AUDIO_CODEC_LOG_LEVEL);
 #define ADC_RX_FIFO_MODE	BIT(24)
 #define ADC_FIFO_DELAY_EN	BIT(16)
 #define ADC_RX_TRIG_SHIFT	8U
-#define ADC_RX_TRIG_MASK	GENMASK(12, 8)
+#define ADC_RX_TRIG_LEVEL	(0x07U << ADC_RX_TRIG_SHIFT)
 #define ADC_MONO_EN		BIT(7)
 #define ADC_DRQ_EN		BIT(4)
-#define ADC_IRQ_EN		BIT(3)
-#define ADC_OVERRUN_IRQ_EN	BIT(1)
 #define ADC_FIFO_FLUSH		BIT(0)
 
 #define ADC_FIFOS_RXA_INT	BIT(3)
@@ -156,6 +152,7 @@ struct suniv_codec_data {
 	uint8_t rx_ready;
 	bool tx_running;
 	bool rx_running;
+	bool rx_overrun_latched;
 	bool tx_configured;
 	bool rx_configured;
 	bool amp_enabled;
@@ -202,6 +199,7 @@ static inline void codec_update(const struct device *dev, uint32_t off,
 }
 
 static int codec_clear_errors(const struct device *dev);
+static void codec_collect_fifo_errors(const struct device *dev);
 static void codec_clear_tx_status(const struct device *dev);
 static void codec_clear_rx_status(const struct device *dev);
 
@@ -310,8 +308,7 @@ static void codec_apply_analog_defaults(const struct device *dev)
 	codec_reg_write(dev, AC_DAC_DPC,
 		    ((12U & 0x3fU) << DAC_DVOL_SHIFT) | BIT(18));
 	codec_reg_write(dev, AC_DAC_FIFOC,
-		    (DAC_FIFO_MODE_REPEAT << DAC_FIFO_MODE_SHIFT) |
-		    DAC_UNDERRUN_IRQ_EN | DAC_OVERRUN_IRQ_EN);
+		    (DAC_FIFO_MODE_REPEAT << DAC_FIFO_MODE_SHIFT) | DAC_TX_TRIG_LEVEL);
 	codec_reg_write(dev, AC_DAC_FIFOS, DAC_FIFOS_TXE_INT | DAC_FIFOS_TXU_INT |
 				       DAC_FIFOS_TXO_INT);
 
@@ -321,7 +318,7 @@ static void codec_apply_analog_defaults(const struct device *dev)
 		    (3U << ADC_MIX_MIC_BOOST_SHIFT) | ADC_MIX_MIC_BOOST_EN |
 		    ADC_MIX_MIC_MUTE);
 	codec_reg_write(dev, AC_ADC_FIFOC,
-		    (0x0fU << ADC_RX_TRIG_SHIFT) | ADC_OVERRUN_IRQ_EN);
+		    ADC_RX_TRIG_LEVEL);
 	codec_reg_write(dev, AC_ADC_FIFOS, ADC_FIFOS_RXA_INT | ADC_FIFOS_RXO_INT);
 	codec_reg_write(dev, AC_DAC_CNT, 0U);
 	codec_reg_write(dev, AC_ADC_CNT, 0U);
@@ -481,6 +478,7 @@ static void codec_tx_work_handler(struct k_work *work)
 	if (data->tx_active < 2U) {
 		uint8_t slot = data->tx_active;
 
+		codec_collect_fifo_errors(data->dev);
 		data->tx_active = 2U;
 		data->tx_blocks++;
 		if (data->tx_status != DMA_STATUS_COMPLETE) {
@@ -518,7 +516,6 @@ static void codec_rx_work_handler(struct k_work *work)
 	old_slot = data->rx_active;
 	data->rx_active = 2U;
 	if (data->rx_status == DMA_STATUS_COMPLETE) {
-		sys_cache_data_invd_range(data->rx_buf[old_slot], data->block_size);
 		buf = data->rx_buf[old_slot];
 		len = data->block_size;
 		data->rx_blocks++;
@@ -542,6 +539,10 @@ static void codec_rx_work_handler(struct k_work *work)
 			codec_update(data->dev, AC_ADC_FIFOC, ADC_DRQ_EN | ADC_EN, 0U);
 		}
 	}
+	if (call_done) {
+		sys_cache_data_invd_range(buf, len);
+	}
+	codec_collect_fifo_errors(data->dev);
 	k_mutex_unlock(&data->lock);
 
 	if (call_done && data->rx_done != NULL) {
@@ -569,8 +570,8 @@ static int codec_configure_tx(struct suniv_codec_data *data,
 	codec_reg_write(dev, AC_DAC_FIFOC,
 		    ((uint32_t)fs << DAC_FS_SHIFT) |
 		    (DAC_FIFO_MODE_REPEAT << DAC_FIFO_MODE_SHIFT) |
-		    (pcm->channels == 1U ? DAC_MONO_EN : 0U) |
-		    DAC_UNDERRUN_IRQ_EN | DAC_OVERRUN_IRQ_EN);
+		    DAC_TX_TRIG_LEVEL |
+		    (pcm->channels == 1U ? DAC_MONO_EN : 0U));
 	codec_reg_write(dev, AC_DAC_CNT, 0U);
 	data->tx_configured = true;
 	return 0;
@@ -597,13 +598,13 @@ static int codec_configure_rx(struct suniv_codec_data *data,
 	 * extension in [31:16].  Mode 0 would place it in [31:16], so the
 	 * 16-bit NDMA read would fetch only zeroes.
 	 */
+	/* Request DMA at eight samples, leaving headroom in the 16-word stereo FIFO. */
 	codec_reg_write(dev, AC_ADC_FIFOC,
 		    ((uint32_t)fs << ADC_FS_SHIFT) |
 		    ADC_RX_FIFO_MODE |
 		    ADC_FIFO_DELAY_EN |
-		    (0x0fU << ADC_RX_TRIG_SHIFT) |
-		    (pcm->channels == 1U ? ADC_MONO_EN : 0U) |
-		    ADC_OVERRUN_IRQ_EN);
+		    ADC_RX_TRIG_LEVEL |
+		    (pcm->channels == 1U ? ADC_MONO_EN : 0U));
 	codec_reg_write(dev, AC_ADC_CNT, 0U);
 	data->rx_configured = true;
 	return 0;
@@ -784,6 +785,7 @@ static int codec_start(const struct device *dev, audio_dai_dir_t dir)
 		}
 
 		data->rx_active = 0U;
+		data->rx_overrun_latched = (codec_read(dev, AC_ADC_FIFOS) & ADC_FIFOS_RXO_INT) != 0U;
 		codec_adc_enable(data, true);
 	}
 
@@ -798,6 +800,7 @@ static int codec_stop(const struct device *dev, audio_dai_dir_t dir)
 	const struct suniv_codec_config *cfg = dev->config;
 
 	k_mutex_lock(&data->lock, K_FOREVER);
+	codec_collect_fifo_errors(dev);
 	if ((dir & AUDIO_DAI_DIR_TX) != 0U) {
 		data->tx_epoch++;
 		codec_update(dev, AC_DAC_FIFOC, DAC_DRQ_EN, 0U);
@@ -951,9 +954,13 @@ static int codec_register_done_callback(const struct device *dev,
 	return 0;
 }
 
-static void codec_isr(const void *arg)
+/*
+ * FIFO faults are sticky and may recur at the sample rate while a DMA
+ * block is being rearmed. Collect them under the codec lock on DMA service
+ * and before stopping DMA, without generating a separate interrupt per fault.
+ */
+static void codec_collect_fifo_errors(const struct device *dev)
 {
-	const struct device *dev = arg;
 	struct suniv_codec_data *data = dev->data;
 	uint32_t dac = codec_read(dev, AC_DAC_FIFOS);
 	uint32_t adc = codec_read(dev, AC_ADC_FIFOS);
@@ -962,16 +969,24 @@ static void codec_isr(const void *arg)
 		codec_reg_write(dev, AC_DAC_FIFOS,
 			    dac & (DAC_FIFOS_TXU_INT | DAC_FIFOS_TXO_INT));
 		if ((dac & DAC_FIFOS_TXU_INT) != 0U) {
+			data->tx_underruns++;
 			data->tx_errors++;
 		}
 		if ((dac & DAC_FIFOS_TXO_INT) != 0U) {
 			data->tx_overruns++;
+			data->tx_errors++;
 		}
 	}
-	if ((adc & ADC_FIFOS_RXO_INT) != 0U) {
+	if (data->rx_running && (adc & ADC_FIFOS_RXO_INT) != 0U) {
+		if (!data->rx_overrun_latched) {
+			data->rx_overruns++;
+			data->rx_errors++;
+		}
 		codec_reg_write(dev, AC_ADC_FIFOS, ADC_FIFOS_RXO_INT);
-		data->rx_overruns++;
-		data->rx_errors++;
+		/* A flag that survives its W1C write still represents the same event. */
+		data->rx_overrun_latched = (codec_read(dev, AC_ADC_FIFOS) & ADC_FIFOS_RXO_INT) != 0U;
+	} else {
+		data->rx_overrun_latched = false;
 	}
 }
 
@@ -983,6 +998,7 @@ int suniv_codec_get_stats(const struct device *dev, struct suniv_codec_stats *st
 		return -EINVAL;
 	}
 	data = dev->data;
+	k_mutex_lock(&data->lock, K_FOREVER);
 	stats->tx_blocks = data->tx_blocks;
 	stats->rx_blocks = data->rx_blocks;
 	stats->tx_underruns = data->tx_underruns;
@@ -992,6 +1008,7 @@ int suniv_codec_get_stats(const struct device *dev, struct suniv_codec_stats *st
 	stats->rx_errors = data->rx_errors;
 	stats->tx_running = data->tx_running;
 	stats->rx_running = data->rx_running;
+	k_mutex_unlock(&data->lock);
 	return 0;
 }
 
@@ -1059,10 +1076,6 @@ static int codec_init(const struct device *dev)
 	 * instead of leaving the HP gain at the analog-default maximum. */
 	codec_apply_properties(dev);
 	codec_clear_errors(dev);
-
-	IRQ_CONNECT(DT_INST_IRQN(0), DT_INST_IRQ(0, priority),
-		    codec_isr, DEVICE_DT_INST_GET(0), 0);
-	irq_enable(DT_INST_IRQN(0));
 
 	return 0;
 }
