@@ -44,7 +44,7 @@ LOG_MODULE_REGISTER(display_suniv, CONFIG_DISPLAY_LOG_LEVEL);
 #define DEBE_LAYER0_POS		0x820U
 #define DEBE_LAYER0_STRIDE	0x840U
 #define DEBE_LAYER0_ADDR_LO	0x850U
-#define DEBE_LAYER0_ADDR_HI	0x860U
+#define DEBE_LAYER_ADDR_HI	0x860U
 #define DEBE_REG_CTRL		0x870U
 #define DEBE_REG_LOAD_START	BIT(0)
 #define DEBE_REG_LOAD_MANUAL	BIT(1)
@@ -56,6 +56,12 @@ LOG_MODULE_REGISTER(display_suniv, CONFIG_DISPLAY_LOG_LEVEL);
 #define DEBE_MODE_EN		BIT(0)
 #define DEBE_MODE_START		BIT(1)
 #define DEBE_MODE_LAYER0_EN	BIT(8)
+#define DEBE_MODE_LAYER1_EN	BIT(9)
+#define DEBE_MODE_LAYER2_EN	BIT(10)
+#define DEBE_MODE_LAYER3_EN	BIT(11)
+
+/* 0x860 packs four high address bits per layer: [3:0], [11:8], [19:16], [27:24]. */
+#define DEBE_LAYER_ADDR_HI_MASK(layer)	(0xfU << ((layer) * 8U))
 
 /*
  * LAYER0 can either scan SDRAM or consume the DEFE video stream.  The
@@ -167,6 +173,10 @@ struct suniv_display_data {
 	uint32_t fe_errors;
 	bool fe_active;
 	bool dither_enabled;
+	bool global_alpha_enabled;
+	uint8_t global_alpha;
+	bool plane_enabled[4];
+	struct suniv_display_plane_cfg plane_cfg[4];
 	void *fe_scratch;
 	size_t fe_scratch_size;
 };
@@ -184,6 +194,142 @@ static inline void suniv_debe_write(const struct device *dev, uint32_t off,
 	const struct suniv_display_config *cfg = dev->config;
 
 	sys_write32(val, cfg->debe + off);
+}
+
+/* ATTR0 global alpha: value in bits 31:24, enable in bit 0. */
+static uint32_t suniv_debe_alpha_bits(bool enable, uint8_t alpha)
+{
+	return enable ? (((uint32_t)alpha << 24) | BIT(0)) : 0U;
+}
+
+/*
+ * LAYER0 attribute control 0.  VDOEN selects the DEFE video stream instead
+ * of SDRAM scanout; overlay planes share the same alpha encoding.
+ */
+static uint32_t suniv_debe_attr0_value(const struct device *dev, bool video)
+{
+	const struct suniv_display_data *data = dev->data;
+	uint32_t attr0 = video ? DEBE_LAYER0_ATTR0_VDOEN : 0U;
+
+	attr0 |= suniv_debe_alpha_bits(data->global_alpha_enabled,
+				       data->global_alpha);
+
+	return attr0;
+}
+
+static uint32_t suniv_debe_mode_start_value(const struct device *dev)
+{
+	const struct suniv_display_data *data = dev->data;
+	uint32_t mode = DEBE_MODE_EN | DEBE_MODE_START | DEBE_MODE_LAYER0_EN;
+
+	if (data->plane_enabled[1]) {
+		mode |= DEBE_MODE_LAYER1_EN;
+	}
+	if (data->plane_enabled[2]) {
+		mode |= DEBE_MODE_LAYER2_EN;
+	}
+	if (data->plane_enabled[3]) {
+		mode |= DEBE_MODE_LAYER3_EN;
+	}
+
+	return mode;
+}
+
+struct suniv_layer_regs {
+	uint16_t size;
+	uint16_t pos;
+	uint16_t stride;
+	uint16_t addr_lo;
+	uint16_t attr0;
+	uint16_t attr1;
+	uint32_t mode_en;
+};
+
+static const struct suniv_layer_regs suniv_layer_regs[4] = {
+	[0] = { DEBE_LAYER0_SIZE, DEBE_LAYER0_POS, DEBE_LAYER0_STRIDE,
+		 DEBE_LAYER0_ADDR_LO, DEBE_LAYER0_ATTR0, DEBE_LAYER0_ATTR1,
+		 DEBE_MODE_LAYER0_EN },
+	[1] = { 0x814U, 0x824U, 0x844U, 0x854U, 0x894U, 0x8a4U, DEBE_MODE_LAYER1_EN },
+	[2] = { 0x818U, 0x828U, 0x848U, 0x858U, 0x898U, 0x8a8U, DEBE_MODE_LAYER2_EN },
+	[3] = { 0x81cU, 0x82cU, 0x84cU, 0x85cU, 0x89cU, 0x8acU, DEBE_MODE_LAYER3_EN },
+};
+
+static int suniv_plane_format(enum display_pixel_format format,
+			      uint32_t *fbfmt, uint8_t *bpp)
+{
+	switch (format) {
+	case PIXEL_FORMAT_RGB_565:
+		*fbfmt = DEBE_LAYER0_ATTR1_RGB565;
+		*bpp = 2U;
+		return 0;
+	case PIXEL_FORMAT_RGB_888:
+		*fbfmt = DEBE_LAYER0_ATTR1_RGB888;
+		*bpp = 3U;
+		return 0;
+	case PIXEL_FORMAT_ARGB_8888:
+		*fbfmt = DEBE_LAYER0_ATTR1_ARGB8888;
+		*bpp = 4U;
+		return 0;
+	case PIXEL_FORMAT_XRGB_8888:
+		*fbfmt = DEBE_LAYER0_ATTR1_XRGB8888;
+		*bpp = 4U;
+		return 0;
+	default:
+		return -ENOTSUP;
+	}
+}
+
+static void suniv_debe_set_layer_address(const struct device *dev, uint8_t layer,
+					 const void *fb)
+{
+	uint32_t addr = (uint32_t)(uintptr_t)fb;
+	uint32_t mask = DEBE_LAYER_ADDR_HI_MASK(layer);
+	uint32_t hi;
+
+	suniv_debe_write(dev, suniv_layer_regs[layer].addr_lo, addr << 3);
+	hi = suniv_debe_read(dev, DEBE_LAYER_ADDR_HI);
+	hi = (hi & ~mask) | (((addr >> 29) & 0xfU) << (layer * 8U));
+	suniv_debe_write(dev, DEBE_LAYER_ADDR_HI, hi);
+}
+
+static int suniv_plane_program_locked(const struct device *dev, uint8_t plane)
+{
+	const struct suniv_display_config *dcfg = dev->config;
+	const struct suniv_display_data *data = dev->data;
+	const struct suniv_display_plane_cfg *cfg = &data->plane_cfg[plane];
+	const struct suniv_layer_regs *regs = &suniv_layer_regs[plane];
+	uint32_t fbfmt;
+	uint32_t attr0;
+	uint16_t stride;
+	uint8_t bpp;
+	int ret;
+
+	ret = suniv_plane_format(cfg->format, &fbfmt, &bpp);
+	if (ret != 0) {
+		return ret;
+	}
+
+	stride = cfg->stride_px != 0U ? cfg->stride_px : cfg->width;
+	sys_cache_data_flush_range((void *)cfg->framebuffer,
+				   (size_t)stride * cfg->height * bpp);
+
+	suniv_debe_write(dev, regs->size,
+			 ((uint32_t)(cfg->height - 1U) << 16) |
+				 (cfg->width - 1U));
+	suniv_debe_write(dev, regs->pos,
+			 ((uint32_t)cfg->y << 16) | cfg->x);
+	suniv_debe_write(dev, regs->stride,
+			 (uint32_t)stride * bpp * 8U);
+
+	attr0 = suniv_debe_alpha_bits(cfg->alpha_enable, cfg->global_alpha) |
+		((uint32_t)(cfg->priority & 0x3U) << 10) | BIT(15);
+	suniv_debe_write(dev, regs->attr0, attr0);
+	suniv_debe_write(dev, regs->attr1,
+			 fbfmt |
+				 (dcfg->bgr_order ? DEBE_LAYER0_ATTR1_BGR_SWAP : 0U));
+	suniv_debe_set_layer_address(dev, plane, cfg->framebuffer);
+
+	return 0;
 }
 
 static inline void suniv_tcon_write(const struct device *dev, uint32_t off,
@@ -365,7 +511,8 @@ static void suniv_debe_set_mode(const struct device *dev)
 	suniv_debe_write(dev, DEBE_LAYER0_POS, 0U);
 	suniv_debe_write(dev, DEBE_LAYER0_STRIDE,
 			 (uint32_t)cfg->width * cfg->bytes_per_pixel * 8U);
-	suniv_debe_write(dev, DEBE_LAYER0_ATTR0, 0U);
+	suniv_debe_write(dev, DEBE_LAYER0_ATTR0,
+			 suniv_debe_attr0_value(dev, false));
 	suniv_debe_write(dev, DEBE_LAYER0_ATTR1,
 			 cfg->debe_fbfmt |
 				 (cfg->bgr_order ? DEBE_LAYER0_ATTR1_BGR_SWAP : 0U));
@@ -376,15 +523,12 @@ static void suniv_debe_set_mode(const struct device *dev)
 static void suniv_debe_program_address(const struct device *dev,
 				       const void *fb)
 {
-	uint32_t addr = (uint32_t)(uintptr_t)fb;
-
 	/*
 	 * The reference BSP switches the DEBE to manual load, writes the new
 	 * layer address and starts the load explicitly.
 	 */
 	suniv_debe_write(dev, DEBE_REG_CTRL, DEBE_REG_LOAD_MANUAL);
-	suniv_debe_write(dev, DEBE_LAYER0_ADDR_LO, addr << 3);
-	suniv_debe_write(dev, DEBE_LAYER0_ADDR_HI, (addr >> 29) & 0xfU);
+	suniv_debe_set_layer_address(dev, 0U, fb);
 	suniv_debe_write(dev, DEBE_REG_CTRL,
 			 DEBE_REG_LOAD_MANUAL | DEBE_REG_LOAD_START);
 }
@@ -424,14 +568,13 @@ static int suniv_debe_recover_front(const struct device *dev)
 
 	suniv_debe_write(dev, DEBE_MODE, 0U);
 	suniv_debe_program_address(dev, data->fb[data->front]);
-	suniv_debe_write(dev, DEBE_MODE,
-			 DEBE_MODE_EN | DEBE_MODE_START | DEBE_MODE_LAYER0_EN);
+	suniv_debe_write(dev, DEBE_MODE, suniv_debe_mode_start_value(dev));
 
 	return suniv_debe_wait_load(dev, DEBE_RECOVERY_TIMEOUT_MS);
 }
 
 /*
- * Leave the frontend path and put LAYER0 back into 1:1 RGB565 SDRAM scanout.
+ * Leave the frontend path and restore the configured 1:1 SDRAM scanout.
  * The layer address register is deliberately left alone: it still holds the
  * frame that was scanned before the frontend took over, and every caller
  * (display_write/clear/present) programs a new address right after this, so
@@ -454,7 +597,8 @@ static void suniv_display_fe_leave_locked(const struct device *dev)
 		return;
 	}
 
-	suniv_debe_write(dev, DEBE_LAYER0_ATTR0, 0U);
+	suniv_debe_write(dev, DEBE_LAYER0_ATTR0,
+			 suniv_debe_attr0_value(dev, false));
 	suniv_debe_write(dev, DEBE_LAYER0_ATTR1,
 			 cfg->debe_fbfmt |
 				 (cfg->bgr_order ? DEBE_LAYER0_ATTR1_BGR_SWAP : 0U));
@@ -995,7 +1139,8 @@ int suniv_display_present_rect(const struct device *dev, const void *fb,
 	/* LAYER0 consumes the frontend stream; its size/position describe the
 	 * destination rectangle on the panel.  FBFMT is XRGB8888 because the
 	 * frontend output stage always produces packed 32-bit RGB. */
-	suniv_debe_write(dev, DEBE_LAYER0_ATTR0, DEBE_LAYER0_ATTR0_VDOEN);
+	suniv_debe_write(dev, DEBE_LAYER0_ATTR0,
+			 suniv_debe_attr0_value(dev, true));
 	suniv_debe_write(dev, DEBE_LAYER0_ATTR1,
 			 DEBE_LAYER0_ATTR1_XRGB8888 |
 				 (cfg->bgr_order ? DEBE_LAYER0_ATTR1_BGR_SWAP : 0U));
@@ -1087,7 +1232,7 @@ static int suniv_display_blanking_on(const struct device *dev)
 	int ret;
 
 	k_mutex_lock(&data->lock, K_FOREVER);
-	/* Restore LAYER0 to RGB565 scanout before the output is stopped so a
+	/* Restore LAYER0 to SDRAM scanout before the output is stopped so a
 	 * later blanking_off() re-enables the 1:1 path, not a stalled FE
 	 * video channel. */
 	suniv_display_fe_leave_locked(dev);
@@ -1119,12 +1264,18 @@ static int suniv_display_blanking_off(const struct device *dev)
 	 * completion is the frame-ready indication; only then may the
 	 * backlight be enabled. */
 	suniv_debe_write(dev, DEBE_MODE, 0U);
+	suniv_debe_write(dev, DEBE_LAYER0_ATTR0,
+			 suniv_debe_attr0_value(dev, false));
+	for (uint8_t plane = 1U; plane <= 3U; plane++) {
+		if (data->plane_enabled[plane]) {
+			(void)suniv_plane_program_locked(dev, plane);
+		}
+	}
 	suniv_debe_set_address(dev, data->fb[data->back], false);
 	suniv_tcon_write(dev, TCON0_IO_TRI, 0U);
 	suniv_tcon_write(dev, TCON_GCTL, TCON_GCTL_EN);
 	suniv_tcon_vblank_enable(dev);
-	suniv_debe_write(dev, DEBE_MODE,
-			 DEBE_MODE_EN | DEBE_MODE_START | DEBE_MODE_LAYER0_EN);
+	suniv_debe_write(dev, DEBE_MODE, suniv_debe_mode_start_value(dev));
 	ret = suniv_debe_wait_load(dev, DEBE_LOAD_TIMEOUT_MS);
 	if (ret != 0) {
 		data->debe_load_timeouts++;
@@ -1201,6 +1352,127 @@ bool suniv_display_get_dither(const struct device *dev)
 	}
 
 	return ((const struct suniv_display_data *)dev->data)->dither_enabled;
+}
+
+int suniv_display_set_global_alpha(const struct device *dev, bool enable,
+				   uint8_t alpha)
+{
+	struct suniv_display_data *data;
+	int ret;
+
+	if (dev == NULL) {
+		return -EINVAL;
+	}
+	data = dev->data;
+	if (!data->started) {
+		return -EAGAIN;
+	}
+
+	k_mutex_lock(&data->lock, K_FOREVER);
+	data->global_alpha = alpha;
+	data->global_alpha_enabled = enable;
+
+	if (data->blanked) {
+		/* The DEBE is stopped; blanking_off() programs ATTR0 from this
+		 * state before enabling scanout. */
+		k_mutex_unlock(&data->lock);
+		return 0;
+	}
+
+	suniv_debe_write(dev, DEBE_REG_CTRL, DEBE_REG_LOAD_MANUAL);
+	suniv_debe_write(dev, DEBE_LAYER0_ATTR0,
+			 suniv_debe_attr0_value(dev, data->fe_active));
+	suniv_debe_write(dev, DEBE_REG_CTRL,
+			 DEBE_REG_LOAD_MANUAL | DEBE_REG_LOAD_START);
+	ret = suniv_debe_wait_load(dev, DEBE_LOAD_TIMEOUT_MS);
+	if (ret != 0) {
+		data->debe_load_timeouts++;
+	}
+	k_mutex_unlock(&data->lock);
+
+	return ret;
+}
+
+bool suniv_display_get_global_alpha(const struct device *dev, uint8_t *alpha)
+{
+	const struct suniv_display_data *data;
+
+	if (dev == NULL) {
+		return false;
+	}
+	data = dev->data;
+	if (alpha != NULL) {
+		*alpha = data->global_alpha;
+	}
+
+	return data->global_alpha_enabled;
+}
+
+int suniv_display_plane_configure(const struct device *dev, uint8_t plane,
+				  const struct suniv_display_plane_cfg *cfg)
+{
+	const struct suniv_display_config *dcfg;
+	struct suniv_display_data *data;
+	uint16_t stride;
+	uint32_t fbfmt;
+	uint8_t bpp;
+	int ret;
+
+	if (dev == NULL || cfg == NULL || plane < 1U || plane > 3U) {
+		return -EINVAL;
+	}
+
+	dcfg = dev->config;
+	data = dev->data;
+	if (!data->started) {
+		return -EAGAIN;
+	}
+
+	if (cfg->enable) {
+		if (cfg->framebuffer == NULL || cfg->width == 0U ||
+		    cfg->height == 0U || cfg->priority > 3U ||
+		    ((uintptr_t)cfg->framebuffer & 0x7U) != 0U) {
+			return -EINVAL;
+		}
+
+		stride = cfg->stride_px != 0U ? cfg->stride_px : cfg->width;
+		if (stride < cfg->width ||
+		    (uint32_t)cfg->x + cfg->width > dcfg->width ||
+		    (uint32_t)cfg->y + cfg->height > dcfg->height) {
+			return -EINVAL;
+		}
+
+		ret = suniv_plane_format(cfg->format, &fbfmt, &bpp);
+		if (ret != 0) {
+			return ret;
+		}
+	}
+
+	k_mutex_lock(&data->lock, K_FOREVER);
+	data->plane_cfg[plane] = *cfg;
+	data->plane_enabled[plane] = cfg->enable;
+
+	if (data->blanked) {
+		/* blanking_off() programs the enabled planes before scanout. */
+		k_mutex_unlock(&data->lock);
+		return 0;
+	}
+
+	suniv_debe_write(dev, DEBE_REG_CTRL, DEBE_REG_LOAD_MANUAL);
+	ret = cfg->enable ? suniv_plane_program_locked(dev, plane) : 0;
+	if (ret == 0) {
+		suniv_debe_write(dev, DEBE_MODE,
+				 suniv_debe_mode_start_value(dev));
+		suniv_debe_write(dev, DEBE_REG_CTRL,
+				 DEBE_REG_LOAD_MANUAL | DEBE_REG_LOAD_START);
+		ret = suniv_debe_wait_load(dev, DEBE_LOAD_TIMEOUT_MS);
+	}
+	if (ret != 0) {
+		data->debe_load_timeouts++;
+	}
+	k_mutex_unlock(&data->lock);
+
+	return ret;
 }
 
 static DEVICE_API(display, suniv_display_api) = {

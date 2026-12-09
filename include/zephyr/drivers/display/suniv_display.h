@@ -12,6 +12,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <zephyr/device.h>
+#include <zephyr/drivers/display.h>
 
 /* Source pixel formats accepted by suniv_display_present_rect(). */
 #define SUNIV_DISPLAY_FMT_RGB565	0x01U
@@ -58,6 +59,103 @@ int suniv_display_set_dither(const struct device *dev, bool enable);
 
 /** @brief Return whether the TCON dither stage is currently enabled. */
 bool suniv_display_get_dither(const struct device *dev);
+
+/**
+ * @brief Set the DEBE LAYER0 global (layer-wide) alpha.
+ *
+ * This controls LAYER0, the primary layer owned by the display API.  The
+ * coefficient is written through DEBE_LAY0_ATT_CTRL_RGE0 (ATTR0[31:24] value,
+ * ATTR0[0] enable).  It is independent of the per-pixel alpha of an ARGB8888
+ * framebuffer: both can be active at the same time.  With only LAYER0 enabled
+ * the layer is blended against the DEBE backcolor; a second layer would be
+ * the blending destination instead.  Overlay planes use the
+ * alpha_enable/global_alpha fields of suniv_display_plane_configure().
+ *
+ * The write takes effect at the next DEBE register load and is honoured on
+ * both the 1:1 SDRAM path and the DEFE video path.
+ *
+ * @param dev    Display device.
+ * @param enable true to enable the coefficient, false for opaque scanout.
+ * @param alpha  0..255; 255 is fully opaque, 0 shows only the backcolor.
+ *
+ * @retval 0 Success.
+ * @retval -EINVAL dev is NULL.
+ * @retval -EAGAIN Display is not started.
+ * @retval -ETIMEDOUT DEBE register load did not complete.
+ */
+int suniv_display_set_global_alpha(const struct device *dev, bool enable,
+				   uint8_t alpha);
+
+/**
+ * @brief Read the configured global alpha state.
+ *
+ * @param dev   Display device.
+ * @param alpha Optional output for the last configured coefficient.
+ *
+ * @return true when the global alpha coefficient is enabled.
+ */
+bool suniv_display_get_global_alpha(const struct device *dev, uint8_t *alpha);
+
+/**
+ * @brief Configuration of one DEBE plane (LAYER1..LAYER3).
+ *
+ * LAYER0 is the primary display device and is not configured through this
+ * API; its global alpha is controlled by suniv_display_set_global_alpha().
+ * A plane scans an externally allocated framebuffer without copying or
+ * scaling: width/height select both the source size and the on-screen size.
+ * ARGB8888 uses its per-pixel alpha; global_alpha adds the layer-wide
+ * coefficient.  Planes use DEBE pipe 1 while LAYER0 uses pipe 0, so a plane
+ * with a higher priority value is blended on top of the primary layer.
+ */
+struct suniv_display_plane_cfg {
+	/**
+	 * Framebuffer address; must be 8-byte aligned, provide at least
+	 * stride_px * height * bytes-per-pixel bytes and stay valid while the
+	 * plane is enabled.
+	 */
+	const void *framebuffer;
+	/** Top-left position on the panel, pixels. */
+	uint16_t x;
+	uint16_t y;
+	/** Source and destination size, pixels. */
+	uint16_t width;
+	uint16_t height;
+	/** Source line stride in pixels; 0 means width. */
+	uint16_t stride_px;
+	/** PIXEL_FORMAT_RGB_565, RGB_888, ARGB_8888 or XRGB_8888. */
+	enum display_pixel_format format;
+	/** Layer-wide alpha value, 0..255. */
+	uint8_t global_alpha;
+	/** Enable the layer-wide alpha coefficient. */
+	bool alpha_enable;
+	/** DEBE priority, 0..3; LAYER0 uses 0, use 1..3 to overlay it. */
+	uint8_t priority;
+	/** Enable the plane; false disables it (other fields ignored). */
+	bool enable;
+};
+
+/**
+ * @brief Configure or disable a DEBE plane.
+ *
+ * The write is committed at the next DEBE register load.  If the display is
+ * blanked, the configuration is stored and programmed by blanking_off().
+ * The framebuffer must be 8-byte aligned; the DEBE address is programmed in
+ * bits and the low three byte-address bits are not preserved.  The driver
+ * flushes the caller's framebuffer from the CPU data cache; the caller must
+ * flush again after modifying the buffer in place.
+ *
+ * @param dev   Display device.
+ * @param plane Plane index, 1..3.
+ * @param cfg   Plane configuration.
+ *
+ * @retval 0 Success.
+ * @retval -EINVAL Invalid device/plane/config or panel bounds.
+ * @retval -ENOTSUP Unsupported pixel format.
+ * @retval -EAGAIN Display is not started.
+ * @retval -ETIMEDOUT DEBE register load did not complete.
+ */
+int suniv_display_plane_configure(const struct device *dev, uint8_t plane,
+				  const struct suniv_display_plane_cfg *cfg);
 
 /**
  * @brief Present an externally allocated RGB565 frame at the next VSYNC.
