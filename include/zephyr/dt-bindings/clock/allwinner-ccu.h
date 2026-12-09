@@ -2,6 +2,8 @@
  * Copyright (c) 2026 Yuzuki Tsuru
  *
  * SPDX-License-Identifier: Apache-2.0
+ *
+ * Allwinner sunxi CCU clock and reset ID encoding.
  */
 
 #ifndef ZEPHYR_INCLUDE_DT_BINDINGS_CLOCK_ALLWINNER_CCU_H_

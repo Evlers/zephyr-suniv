@@ -1,4 +1,8 @@
 /*
+ * Copyright (c) 2026 Evlers
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
  * Allwinner suniv USB 2.0 OTG device controller (Mentor MUSB core).
  *
  * The F1C100s/F1C200s MUSB block uses the sunxi register layout: the indexed
@@ -16,8 +20,6 @@
  * Reference sequence: CherryUSB port/musb/usb_dc_musb.c and the vendor
  * `drv_usb/usb_phy.c` used by this board; register layout cross-checked with
  * mainline Linux drivers/usb/musb/sunxi.c.
- *
- * SPDX-License-Identifier: Apache-2.0
  */
 
 #define DT_DRV_COMPAT allwinner_suniv_musb

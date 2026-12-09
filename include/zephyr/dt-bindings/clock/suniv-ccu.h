@@ -2,6 +2,8 @@
  * Copyright (c) 2026 Evlers
  *
  * SPDX-License-Identifier: Apache-2.0
+ *
+ * suniv (F1C100s / F1C200s) CCU clock and reset IDs.
  */
 
 #ifndef ZEPHYR_INCLUDE_DT_BINDINGS_CLOCK_SUNIV_CCU_H_

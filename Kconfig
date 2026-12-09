@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Evlers
+# SPDX-License-Identifier: Apache-2.0
+
 # Out-of-tree Allwinner suniv (F1C100s / F1C200s) Zephyr module.
 #
 # The SoC Kconfig is sourced through SOC_ROOT; only the peripheral driver

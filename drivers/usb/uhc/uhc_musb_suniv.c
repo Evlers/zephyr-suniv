@@ -1,4 +1,8 @@
 /*
+ * Copyright (c) 2026 Evlers
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
  * Allwinner suniv USB 2.0 OTG host controller (Mentor MUSB core).
  *
  * This driver implements the Zephyr UHC interface for the F1C100s/F1C200s
@@ -17,8 +21,6 @@
  * The register sequences are derived from mainline Linux
  * drivers/usb/musb/musb_host.c and musb_virthub.c, cross-checked with the
  * CherryUSB port/musb/usb_hc_musb.c used by the F101 vendor tree.
- *
- * SPDX-License-Identifier: Apache-2.0
  */
 
 #define DT_DRV_COMPAT allwinner_suniv_musb

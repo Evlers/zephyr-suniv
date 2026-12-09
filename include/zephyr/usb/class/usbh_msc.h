@@ -2,6 +2,8 @@
  * Copyright (c) 2026 Evlers
  *
  * SPDX-License-Identifier: Apache-2.0
+ *
+ * USB host mass storage class API.
  */
 
 #ifndef ZEPHYR_INCLUDE_USB_CLASS_USBH_MSC_H_

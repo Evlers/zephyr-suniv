@@ -1,4 +1,8 @@
 /*
+ * Copyright (c) 2026 Evlers
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
  * Allwinner suniv USB 2.0 PHY driver.
  *
  * The F1C100s/F1C200s integrates a USB 2.0 UTMI PHY at 0x01c13400. Only
@@ -10,8 +14,6 @@
  * (`drv_usb/usb_phy.c`): SRAM remap to give the controller
  * its FIFO RAM, DPDM/ID pull-ups, forced ID/VBUS, and the three tuning
  * words written through the PHY CSR interface.
- *
- * SPDX-License-Identifier: Apache-2.0
  */
 
 #define DT_DRV_COMPAT allwinner_suniv_usb_phy

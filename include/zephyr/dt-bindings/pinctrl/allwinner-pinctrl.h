@@ -2,6 +2,8 @@
  * Copyright (c) 2026 Yuzuki Tsuru
  *
  * SPDX-License-Identifier: Apache-2.0
+ *
+ * Allwinner pinctrl devicetree macros.
  */
 
 #ifndef ZEPHYR_INCLUDE_DT_BINDINGS_PINCTRL_ALLWINNER_PINCTRL_H_

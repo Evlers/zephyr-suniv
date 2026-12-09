@@ -2,6 +2,8 @@
  * Copyright (c) 2026 Evlers
  *
  * SPDX-License-Identifier: Apache-2.0
+ *
+ * suniv USB 2.0 PHY driver interface.
  */
 
 #ifndef ZEPHYR_INCLUDE_DRIVERS_USB_USB_PHY_SUNIV_H_

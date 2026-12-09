@@ -1,4 +1,8 @@
 /*
+ * Copyright (c) 2026 Evlers
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
  * USB host mass storage class: Bulk-Only Transport (BOT) + SCSI read path.
  *
  * Zephyr's host stack has no mass storage class in v4.5. This file adds a
@@ -13,8 +17,6 @@
  * The transfer helpers (usbh_xfer_*, usbh_req_setup, usbh_desc_*) are the
  * host stack's internal interfaces. They are stable in the pinned v4.5.0
  * tree and are used the same way the in-tree class drivers use them.
- *
- * SPDX-License-Identifier: Apache-2.0
  */
 
 #include <zephyr/kernel.h>

@@ -2,6 +2,11 @@
  * Copyright (c) 2026 Evlers
  *
  * SPDX-License-Identifier: Apache-2.0
+ *
+ * suniv bootloader mailbox driver.
+ *
+ * The bootloader publishes the detected DRAM size and consumes the FEL
+ * reboot request through a small shared-memory mailbox.
  */
 
 #define DT_DRV_COMPAT allwinner_suniv_boot_mailbox

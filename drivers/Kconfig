@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Evlers
+# SPDX-License-Identifier: Apache-2.0
+
 # Peripheral driver options for the Allwinner suniv platform.
 
 config GPIO_SUNIV

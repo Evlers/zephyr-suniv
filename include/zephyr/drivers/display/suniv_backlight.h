@@ -2,6 +2,8 @@
  * Copyright (c) 2026 Evlers
  *
  * SPDX-License-Identifier: Apache-2.0
+ *
+ * suniv PWM backlight API.
  */
 
 #ifndef ZEPHYR_INCLUDE_DRIVERS_DISPLAY_SUNIV_BACKLIGHT_H_

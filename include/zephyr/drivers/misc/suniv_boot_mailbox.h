@@ -2,6 +2,8 @@
  * Copyright (c) 2026 Evlers
  *
  * SPDX-License-Identifier: Apache-2.0
+ *
+ * suniv bootloader mailbox interface.
  */
 
 #ifndef ZEPHYR_DRIVERS_MISC_SUNIV_BOOT_MAILBOX_H_

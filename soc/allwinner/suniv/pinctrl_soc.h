@@ -2,6 +2,8 @@
  * Copyright (c) 2026 Yuzuki Tsuru
  *
  * SPDX-License-Identifier: Apache-2.0
+ *
+ * suniv pinctrl SoC definitions.
  */
 
 #ifndef ZEPHYR_SOC_ALLWINNER_SUNIV_PINCTRL_SOC_H_
