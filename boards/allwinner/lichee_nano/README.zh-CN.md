@@ -2,49 +2,25 @@
 
 [English](README.md) | 简体中文
 
-`zephyr-suniv` 模块中的 Lichee Pi Nano 板级支持。
-
 ## 硬件
 
-- SoC：Allwinner F1C100s（suniv，ARM926EJ-S，ARMv5TEJ）
-- DRAM：32 MiB，起始 `0x80000000`
-- SRAM：32 KiB，起始 `0x00000000`
+- SoC：Allwinner F1C100s（suniv，ARM926EJ-S），32 MiB DRAM 起始 `0x80000000`，
+  32 KiB SRAM 起始 `0x00000000`
 - SPI NOR：16 MiB，支持 SFDP（测试板 JEDEC `0B 40 18`）
-- 控制台：UART0，PE0（RX）/ PE1（TX），115200 8N1，引脚复用功能 5
-- SPI0：PC0（CLK）/ PC1（CS0）/ PC2（MISO）/ PC3（MOSI），引脚复用功能 2
-- SD 卡：SDC0，4-bit，PF2（CLK）/ PF3（CMD）/ PF1（D0）/ PF0（D1）/
-  PF5（D2）/ PF4（D3），引脚复用功能 2
-- USB：MUSB OTG
-- LCD：RGB666 18-bit 接口，PD0..PD17 数据线、PD18..PD21 时序线
-  （`lcd_rgb666_pins`）；面板时序和 framebuffer 格式由 display 示例
-  overlay 提供，不在板级 DTS 中；面板背光由板级硬件决定
-- 看门狗：suniv WDT，基址 `0x01C20CA0`，1–16 s 档位，SoC reset
+- 控制台：UART0，PE0（RX）/ PE1（TX），功能 5，115200 8N1
+- SPI0：PC0（CLK）/ PC1（CS0）/ PC2（MISO）/ PC3（MOSI），功能 2
+- SDC0：4-bit，PF2（CLK）/ PF3（CMD）/ PF1（D0）/ PF0（D1）/ PF5（D2）/
+  PF4（D3），功能 2
+- USB：MUSB OTG（PE2 是 OTG ID）
+- LCD：RGB666，PD0..PD17 数据、PD18..PD21 时序（`lcd_rgb666_pins`）；
+  面板时序和 framebuffer 格式由 display overlay 提供，不在板级 DTS 中
+- TWI0：PE12（SDA）/ PE11（SCL），功能 3，板载 NS2009 `0x48`
+  （PD0/PD12 是 LCD 网络）
+- 看门狗：suniv WDT，基址 `0x01C20CA0`，1–16 s，SoC 复位
 - Flash 布局：bootloader `0x000000`–`0x00ffff`，应用镜像
   `0x100000`–`0x8fffff`，storage 分区 `0x900000`–`0xffffff`
 
-## 板级文件
+## 构建
 
-```text
-boards/allwinner/lichee_nano/
-├── README.md
-├── README.zh-CN.md
-├── board.yml
-├── lichee_nano.dts
-├── lichee_nano.yaml
-└── lichee_nano_defconfig
-```
-
-- `lichee_nano.dts` 包含 `allwinner/suniv/f1c100s.dtsi`；
-- `lichee_nano_defconfig` 选择 `CONFIG_SOC_F1C100S=y`；
-- 板级构建目标：`lichee_nano/f1c100s`。
-
-## 备注
-
-- 标准 Nano 调试口是 UART0 PE0/PE1，也是默认控制台。UART1 PA2/PA3
-  的 pin group 已在板级 DTS 中定义但默认关闭，部分板子会把控制台接到那里。
-- bootloader 工作区 profile 为 `meta/bootloader/lichee_nano/`（UART0
-  PE0/PE1）。
-- GPIO PE0 是 UART0 RX；边沿中断自测使用 PD0。PE2 是 USB OTG ID 检测脚，
-  不是空闲 GPIO。
-- TWI0 通过 PE12（SDA）/ PE11（SCL）连接到板载 U4 NS2009（0x48），
-  引脚复用功能 3。PD0/PD12 是 LCD_D2/LCD_D18。
+- 目标：`lichee_nano/f1c100s`
+- UART1（PA2/PA3）在板级 DTS 中定义但默认关闭；部分板子把控制台接在那里。

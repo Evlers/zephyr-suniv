@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+
 # The MSC class is the only source in this host subsystem, so the library is
 # created only when the class is enabled.  An unconditional zephyr_library()
 # leaves an empty library behind and CMake warns that no sources were given.

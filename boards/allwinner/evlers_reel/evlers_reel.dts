@@ -95,7 +95,7 @@
 		};
 	};
 
-	/* SPI0 NOR: W25Q256, PC0 CLI/PC1 CS/PC2 MISO/PC3 MOSI, mux 2. */
+	/* SPI0 NOR: W25Q128 16 MiB, PC0 CLK/PC1 CS/PC2 MISO/PC3 MOSI, mux 2. */
 	spi0_pins: spi0-pins {
 		spi0_data {
 			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PC, 0, 2)
@@ -337,7 +337,7 @@
 	pinctrl-0 = <&spi0_pins>;
 	pinctrl-names = "default";
 
-	/* 32 MiB W25Q256; SFDP discovers the geometry at runtime. */
+	/* 16 MiB W25Q128; SFDP discovers the geometry at runtime. */
 	flash0: flash@0 {
 		compatible = "jedec,spi-nor";
 		reg = <0>;
@@ -352,11 +352,11 @@
 			/*
 			 * 0x000000-0x00ffff: bootloader
 			 * 0x100000-0x8fffff: application container
-			 * 0x900000-0x1ffffff: storage (23 MiB)
+			 * 0x900000-0xffffff: storage (7 MiB)
 			 */
 			storage_partition: partition@900000 {
 				label = "storage";
-				reg = <0x900000 0x1700000>;
+				reg = <0x900000 0x700000>;
 			};
 		};
 	};

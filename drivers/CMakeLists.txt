@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+
 # Peripheral drivers for the Allwinner suniv (F1C100s / F1C200s) platform.
 #
 # Each driver is compiled only when its Kconfig symbol is enabled, and the

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+
 # Upstream Zephyr has no drivers/usb/phy library, so create one instead of
 # amending it.
 zephyr_library()

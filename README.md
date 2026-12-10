@@ -18,9 +18,9 @@ yet.
 
 | Board | SoC | Status |
 | --- | --- | --- |
-| `mangopi_r3` | F1C200s | verified |
-| `lichee_nano` | F1C100s | verified |
-| `evlers_reel` | F1C100s | verified |
+| [`mangopi_r3`](boards/allwinner/mangopi_r3/README.md) | [F1C200s](dts/arm/allwinner/suniv/f1c200s.dtsi) | verified |
+| [`lichee_nano`](boards/allwinner/lichee_nano/README.md) | [F1C100s](dts/arm/allwinner/suniv/f1c100s.dtsi) | verified |
+| [`evlers_reel`](boards/allwinner/evlers_reel/README.md) | [F1C100s](dts/arm/allwinner/suniv/f1c100s.dtsi) | verified |
 
 ### Peripherals
 

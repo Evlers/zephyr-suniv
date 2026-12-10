@@ -16,9 +16,9 @@ Allwinner **suniv** 系列（F1C100s / F1C200s，ARM926EJ-S，ARMv5TEJ）的
 
 | 板级 | SoC | 状态 |
 | --- | --- | --- |
-| `mangopi_r3` | F1C200s | verified |
-| `lichee_nano` | F1C100s | verified |
-| `evlers_reel` | F1C100s | verified |
+| [`mangopi_r3`](boards/allwinner/mangopi_r3/README.md) | [F1C200s](dts/arm/allwinner/suniv/f1c200s.dtsi) | verified |
+| [`lichee_nano`](boards/allwinner/lichee_nano/README.md) | [F1C100s](dts/arm/allwinner/suniv/f1c100s.dtsi) | verified |
+| [`evlers_reel`](boards/allwinner/evlers_reel/README.md) | [F1C100s](dts/arm/allwinner/suniv/f1c100s.dtsi) | verified |
 
 ### 外设
 
