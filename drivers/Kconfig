@@ -173,6 +173,58 @@ config DISPLAY_SUNIV_VSYNC_TIMEOUT_MS
 	  indices are retained, the timeout is counted and logged, and a later
 	  VSYNC can resume normal swaps. The timeout path never forces a swap.
 
+config DISPLAY_SUNIV_DOUBLE_BUFFER
+	bool "Double-buffered scanout with VSYNC-synchronized swaps"
+	default y
+	help
+	  Keep two framebuffers and hand scanout between them at VSYNC, so the
+	  panel never scans a buffer that is being written.  A commit waits
+	  for VSYNC and then makes the written buffer the scanout buffer: the
+	  image is tear-free, at the cost of a second framebuffer in RAM and up
+	  to one frame of latency.
+
+	  Disable for a single framebuffer: half the memory and no VSYNC wait,
+	  so a write becomes visible on the next scanline pass immediately, but
+	  the panel may scan a frame while it is being written (tearing).  Use
+	  this for applications that prefer latency and throughput over a
+	  tear-free image.
+
+config DISPLAY_SUNIV_DIRTY_SYNC
+	bool "Synchronize only the regions changed in each frame"
+	default y
+	depends on DISPLAY_SUNIV_DOUBLE_BUFFER
+	help
+	  With double buffering, track the union of the areas written since the
+	  last commit and refresh only those pixels in the back buffer after
+	  each swap instead of copying the whole frame.
+
+	  Disable to copy the whole frame to the back buffer after every
+	  commit.  Both settings produce the same pixels; disabling is only
+	  useful to compare against the unoptimized behavior.
+
+	  Single-buffer mode has no back buffer to refresh, but the written
+	  pixels still have to be cleaned from the data cache before the DEBE
+	  scans them.  That dirty cache flush is always used in single-buffer
+	  mode, independent of this option.
+
+config DISPLAY_SUNIV_DMA_ROW_COPY
+	bool "Copy partial-width rows with DMA block lists"
+	default y
+	help
+	  Dirty rectangles that do not span the whole framebuffer are not
+	  contiguous because of the row pitch.  Instead of a CPU memcpy, copy
+	  them with one DMA block per row: the controller has no stride mode,
+	  so the driver chains the blocks in software and submits
+	  CONFIG_DMA_SUNIV_MAX_BLOCKS rows per transfer.
+
+	  With double buffering the copy targets the off-screen back buffer,
+	  so it stays invisible until the VSYNC swap.  In single-buffer mode
+	  the copy lands in the scanned framebuffer while it is being
+	  transferred, so the panel may show a partially updated frame during
+	  the copy; the transfer itself is faster than the per-row CPU copy.
+
+	  Disable to keep these copies on the CPU.
+
 config DISPLAY_SUNIV_FE
 	bool "Allwinner suniv DE1.0 frontend (DEFE) scaling"
 	default y
