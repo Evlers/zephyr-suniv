@@ -19,8 +19,8 @@ is deferred to a separate sample.
 - TF card: 4-bit SDC0 on PF2 (CLK), PF3 (CMD), PF1 (DAT0), PF0 (DAT1),
   PF5 (DAT2), PF4 (DAT3), function 2. PE4 is active-low card detect with a
   pull-up. SD/MMC and filesystem support are enabled by the application.
-- PWR_INT: PE3 (active low); PE5 is spare. No driver consumes these pins yet;
-  they are recorded here for board bring-up.
+- PWR_INT: PE3 (active low) is the BQ24259 power-path interrupt; PE5 is
+  spare. The power-path driver keeps a polling fallback.
 - Panel: P0397BR009-V5-CTP, 480x800, ST7701S, RGB565 wiring
   (R=D19..D23, G=D10..D15, B=D3..D7) although the panel datasheet describes a
   RGB24 interface; the board connects 16 data lines.
@@ -37,12 +37,16 @@ is deferred to a separate sample.
   display node's `backlight` phandle.
 - Audio: internal F1C100S codec (MICIN + HPL/HPR), NS4150B speaker amplifier
   enable on PE12, DAC and ADC use NDMA DRQ 0x0c.
-- TWI0: PD0 (SDA) / PD12 (SCL), function 3. The GT911 touch controller
-  shares the bus.  The GT911 must run at `0x5D`: the application holds INT
+- TWI0: PD0 (SDA) / PD12 (SCL), function 3. The BQ24259 power path is at
+  `0x6b`; the GT911 touch controller shares the bus.  The GT911 must run at
+  `0x5D`: the application holds INT
   (PE10) low across the shared active-low PE9 reset to select that address
   (see the LVGL example); at `0x14` the controller reports an empty
   configuration block and does not scan for touches.  The node is part of
   `evlers_reel.dts`.
+- Power path management: BQ24259 at `0x6b`, 1.024 A / 4.208 V / 128 mA
+  termination, watchdog off. REG00 is left alone so the chip keeps its HIZ
+  and PSEL/OTG source limit.
 
 ## Board files
 

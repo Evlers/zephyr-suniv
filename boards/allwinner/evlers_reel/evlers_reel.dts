@@ -37,11 +37,6 @@
 	};
 
 	/*
-	 * PWR_INT is on PE3 (active low); PE5 is spare.  No driver consumes
-	 * these pins yet; the allocation is documented here and in the README.
-	 */
-
-	/*
 	 * U7 RY3730 backlight boost enable is driven from PE6/PWM1 through
 	 * R44 (100K pull-down).  The reference BSP calls this "inverted"; the
 	 * hardware ACT_STATE bit is active-high, so Zephyr uses NORMAL here.
@@ -217,6 +212,48 @@
 	pinctrl-0 = <&i2c0_pins>;
 	pinctrl-names = "default";
 	clock-frequency = <100000>;
+
+	/*
+	 * BQ24259 narrow-VDC power-path MFD with a charger child.  The Evlers
+	 * Reel reference (LP113967 cell, 1.8 A maximum charge current) used
+	 * 1.024 A and the 128 mA hardware minimum termination current; both are
+	 * safe for the Evlers Reel cell and are below the cell limit.  The I2C
+	 * watchdog is off by default.
+	 */
+	bq24259: pmic@6b {
+		compatible = "ti,bq24259";
+		reg = <0x6b>;
+		system-min-microvolt = <3500000>;
+		status = "okay";
+
+		bq24259_charger: charger {
+			compatible = "ti,bq24259-charger";
+			constant-charge-current-max-microamp = <1024000>;
+			constant-charge-voltage-max-microvolt = <4208000>;
+			precharge-current-microamp = <128000>;
+			charge-term-current-microamp = <128000>;
+			watchdog-timeout-ms = <0>;
+			poll-interval-ms = <1000>;
+			int-gpios = <&gpioe 3 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
+		};
+
+		bq24259_regulators: regulators {
+			compatible = "ti,bq24259-regulator";
+
+			bq24259_otg: otg {
+				regulator-name = "bq24259-otg";
+				regulator-min-microvolt = <4550000>;
+				regulator-max-microvolt = <5510000>;
+				regulator-init-microvolt = <4998000>;
+				regulator-boot-off;
+			};
+
+			bq24259_batfet: batfet {
+				regulator-name = "bq24259-batfet";
+				regulator-boot-on;
+			};
+		};
+	};
 
 	/*
 	 * GT911 touch controller.  INT is PE10 (active high, 10K pull-up);

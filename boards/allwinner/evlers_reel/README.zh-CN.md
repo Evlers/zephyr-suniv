@@ -17,8 +17,8 @@ RGB 显示/DEBE、内部 codec DMA 音频和独立音频应用的驱动验收载
 - TF 卡：4-bit SDC0，PF2（CLK）、PF3（CMD）、PF1（DAT0）、PF0（DAT1）、
   PF5（DAT2）、PF4（DAT3），复用 2；PE4 低有效卡检测，使能上拉。
   SD/MMC 和文件系统由应用按需启用。
-- PWR_INT：PE3（低有效）；PE5 备用。目前没有驱动消费者，仅在此记录 GPIO
-  分配。
+- PWR_INT：PE3（低有效），作为 BQ24259 电源路径管理中断；PE5 备用。
+  驱动保留轮询兜底。
 - 面板：P0397BR009-V5-CTP，480x800，ST7701S，RGB565 接线
   （R=D19..D23，G=D10..D15，B=D3..D7）；面板手册写 RGB24，但载板只连接
   16 根数据线。
@@ -34,10 +34,13 @@ RGB 显示/DEBE、内部 codec DMA 音频和独立音频应用的驱动验收载
   phandle 引用。
 - 音频：F1C100S 内部 codec（MICIN + HPL/HPR），NS4150B 功放使能 PE12；
   DAC/ADC 使用 NDMA DRQ 0x0c。
-- TWI0：PD0（SDA）/ PD12（SCL），功能 3；GT911 触摸共用该总线。GT911
-  必须使用 `0x5D`：应用在 PE9 共享复位期间把 INT（PE10）拉低来选择该地址
-  （见 LVGL 示例）；`0x14` 下配置块为空且不扫描触摸。节点在
-  `evlers_reel.dts` 中。
+- TWI0：PD0（SDA）/ PD12（SCL），功能 3。BQ24259 电源路径管理地址 `0x6b`；
+  GT911 触摸共用该总线。GT911 必须使用
+  `0x5D`：应用在 PE9 共享复位期间把 INT（PE10）拉低来选择该地址
+  （见 LVGL 示例）；`0x14` 下配置块为空且不扫描触摸；
+  节点直接写在 `evlers_reel.dts` 中。
+- 电源路径管理：BQ24259 `0x6b`，1.024 A / 4.208 V / 128 mA 终止电流，
+  看门狗关闭。驱动默认不写 REG00，保留芯片的 HIZ 和 PSEL/OTG 来源限流。
 
 ## 板级文件
 
