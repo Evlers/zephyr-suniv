@@ -247,6 +247,28 @@
 	};
 
 	/*
+	 * Battery values are inherited from the Evlers Reel reference design
+	 * (5 mOhm shunt, 3600 mAh, external NTC); verify them on the
+	 * first Evlers Reel PCB before production use.
+	 */
+	max17055: fuel-gauge@36 {
+		compatible = "maxim,max17055-fuel-gauge";
+		reg = <0x36>;
+		status = "okay";
+		sense-resistor-micro-ohms = <5000>;
+		design-capacity-mah = <3600>;
+		design-voltage-mv = <3800>;
+		empty-voltage-mv = <3200>;
+		recovery-voltage-mv = <3880>;
+		charge-voltage-mv = <4200>;
+		charge-term-current-ua = <128000>;
+		full-soc-threshold-percent = <75>;
+		model-id = <0>;
+		external-thermistor;
+		alert-gpios = <&gpioe 3 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
+	};
+
+	/*
 	 * BQ24259 narrow-VDC power-path MFD with a charger child.  The Evlers
 	 * Reel reference (LP113967 cell, 1.8 A maximum charge current) used
 	 * 1.024 A and the 128 mA hardware minimum termination current; both are
