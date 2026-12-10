@@ -213,6 +213,39 @@
 	pinctrl-names = "default";
 	clock-frequency = <100000>;
 
+	ea3056: regulator@35 {
+		compatible = "everanalog,ea3056";
+		reg = <0x35>;
+
+		ea3056_dc1: buck1 {
+			regulator-name = "dcdc1";
+			regulator-always-on;
+			feedback-top-ohms = <620000>;
+			feedback-bottom-ohms = <150000>;
+		};
+
+		ea3056_dc2: buck2 {
+			regulator-name = "dcdc2";
+			regulator-always-on;
+			feedback-top-ohms = <470000>;
+			feedback-bottom-ohms = <150000>;
+		};
+
+		ea3056_dc3: buck3 {
+			regulator-name = "dcdc3";
+			regulator-always-on;
+			feedback-top-ohms = <150000>;
+			feedback-bottom-ohms = <150000>;
+		};
+
+		ea3056_ldo: ldo {
+			regulator-name = "ldo";
+			regulator-always-on;
+			feedback-top-ohms = <560000>;
+			feedback-bottom-ohms = <140000>;
+		};
+	};
+
 	/*
 	 * BQ24259 narrow-VDC power-path MFD with a charger child.  The Evlers
 	 * Reel reference (LP113967 cell, 1.8 A maximum charge current) used
