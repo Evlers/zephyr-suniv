@@ -11,10 +11,13 @@
  * 64-byte chunks) is the one validated on the MangoPi R3 bootloader HAL.
  *
  * The controller has no transfer length shared by TX and RX, so every
- * transaction clocks max(tx_len, rx_len) bytes and pads the missing TX bytes
- * with 0xFF. That is exactly what the Zephyr spi_nor driver expects: it sends
- * a command/address phase and then clocks dummy bytes while it receives the
- * data phase.
+ * transaction clocks max(tx_len, rx_len) bytes.  A NOP TX buffer (NULL buf,
+ * non-zero len) sends zeros, as the SPI API requires; ESP-Hosted-MCU relies
+ * on that all-zero frame for its idle poll.  When the TX stream is exhausted
+ * but RX continues, the overrun byte comes from the standard
+ * 'overrun-character' DT property, defaulting to 0xFF to preserve the
+ * previous behavior.  SPI NOR ignores SDO during the read data phase, so a
+ * NOP zero is safe for it as well.
  *
  * Pinctrl, clock and reset are consumed through the DT
  * pinctrl-0/clocks/resets references and the suniv pinctrl/clock/reset
@@ -120,6 +123,7 @@ struct spi_suniv_config {
 	clock_control_subsys_t clock_subsys;
 	struct reset_dt_spec reset;
 	uintptr_t base;
+	uint8_t overrun_char;
 #ifdef CONFIG_SPI_SUNIV_DMA
 	const struct device *dma_dev;
 	uint32_t dma_channel;
@@ -288,13 +292,17 @@ static int suniv_spi_configure(const struct device *dev, const struct spi_config
 	return 0;
 }
 
-static void suniv_spi_write_tx(uintptr_t base, struct spi_context *ctx, size_t *written)
+static void suniv_spi_write_tx(uintptr_t base, struct spi_context *ctx, size_t *written,
+			       uint8_t overrun_char)
 {
-	uint8_t value = 0xffU;
+	uint8_t value = overrun_char;
 
 	if (spi_context_tx_on(ctx)) {
 		if (spi_context_tx_buf_on(ctx)) {
 			value = *ctx->tx_buf;
+		} else {
+			/* NOP TX buffer: the SPI API requires zeros. */
+			value = 0x00U;
 		}
 		spi_context_update_tx(ctx, 1, 1);
 	}
@@ -304,14 +312,18 @@ static void suniv_spi_write_tx(uintptr_t base, struct spi_context *ctx, size_t *
 }
 
 #ifdef CONFIG_SPI_SUNIV_DMA
-static void suniv_spi_tx_take(struct spi_context *ctx, uint8_t *buf, size_t len)
+static void suniv_spi_tx_take(struct spi_context *ctx, uint8_t *buf, size_t len,
+			      uint8_t overrun_char)
 {
 	for (size_t i = 0U; i < len; i++) {
-		uint8_t value = 0xffU;
+		uint8_t value = overrun_char;
 
 		if (spi_context_tx_on(ctx)) {
 			if (spi_context_tx_buf_on(ctx)) {
 				value = *ctx->tx_buf;
+			} else {
+				/* NOP TX buffer: the SPI API requires zeros. */
+				value = 0x00U;
 			}
 			spi_context_update_tx(ctx, 1, 1);
 		}
@@ -339,7 +351,7 @@ static void suniv_spi_rx_consume(struct spi_context *ctx, const uint8_t *buf, si
 }
 
 static int suniv_spi_pio_chunk(uintptr_t base, struct spi_context *ctx, size_t chunk,
-			       uint32_t start, uint32_t timeout)
+			       uint32_t start, uint32_t timeout, uint8_t overrun_char)
 {
 	size_t written = 0U;
 
@@ -348,7 +360,7 @@ static int suniv_spi_pio_chunk(uintptr_t base, struct spi_context *ctx, size_t c
 	suniv_wr(base, SPI_BCC, chunk);
 
 	while (written < chunk) {
-		suniv_spi_write_tx(base, ctx, &written);
+		suniv_spi_write_tx(base, ctx, &written, overrun_char);
 	}
 
 	suniv_wr(base, SPI_TCR, suniv_rd(base, SPI_TCR) | TCR_XCH);
@@ -392,7 +404,7 @@ static int suniv_spi_pio_chunk(uintptr_t base, struct spi_context *ctx, size_t c
  */
 #ifdef CONFIG_SPI_SUNIV_DMA
 static int suniv_spi_pio_tx_chunk(uintptr_t base, struct spi_context *ctx, size_t chunk,
-				  uint32_t start, uint32_t timeout)
+				  uint32_t start, uint32_t timeout, uint8_t overrun_char)
 {
 	size_t written = 0U;
 
@@ -401,7 +413,7 @@ static int suniv_spi_pio_tx_chunk(uintptr_t base, struct spi_context *ctx, size_
 	suniv_wr(base, SPI_BCC, chunk);
 
 	while (written < chunk) {
-		suniv_spi_write_tx(base, ctx, &written);
+		suniv_spi_write_tx(base, ctx, &written, overrun_char);
 	}
 
 	suniv_wr(base, SPI_TCR, suniv_rd(base, SPI_TCR) | TCR_XCH);
@@ -573,7 +585,7 @@ static int suniv_spi_dma_rx_batch(const struct device *dev, struct spi_context *
 	suniv_wr(base, SPI_BCC, tx_now);
 
 	while (written < tx_now) {
-		suniv_spi_write_tx(base, ctx, &written);
+		suniv_spi_write_tx(base, ctx, &written, cfg->overrun_char);
 	}
 
 	suniv_wr(base, SPI_FCR, FCR_RF_DRQ_EN | FCR_RX_TRIG(SPI_DMA_RX_TRIG));
@@ -659,7 +671,8 @@ static int suniv_spi_tx_dma_batch(const struct device *dev, struct spi_context *
 	}
 
 	for (uint32_t i = 0U; i < count; i++) {
-		suniv_spi_tx_take(ctx, cfg->dma_tx_bounce[i], blocks[i].block_size);
+		suniv_spi_tx_take(ctx, cfg->dma_tx_bounce[i], blocks[i].block_size,
+				  cfg->overrun_char);
 	}
 
 #ifdef CONFIG_SPI_SUNIV_DMA_TRACE
@@ -772,7 +785,8 @@ static int suniv_spi_duplex_dma_batch(const struct device *dev, struct spi_conte
 	}
 
 	for (uint32_t i = 0U; i < count; i++) {
-		suniv_spi_tx_take(ctx, cfg->dma_tx_bounce[i], tx_blocks[i].block_size);
+		suniv_spi_tx_take(ctx, cfg->dma_tx_bounce[i], tx_blocks[i].block_size,
+				  cfg->overrun_char);
 	}
 
 #ifdef CONFIG_SPI_SUNIV_DMA_TRACE
@@ -1073,12 +1087,15 @@ static int spi_suniv_transceive(const struct device *dev, const struct spi_confi
 			chunk = MIN(clocks - done, SPI_FIFO_DEPTH);
 #ifdef CONFIG_SPI_SUNIV_DMA
 			if (tx_only) {
-				ret = suniv_spi_pio_tx_chunk(base, ctx, chunk, start, timeout);
+				ret = suniv_spi_pio_tx_chunk(base, ctx, chunk, start, timeout,
+							     cfg->overrun_char);
 			} else {
-				ret = suniv_spi_pio_chunk(base, ctx, chunk, start, timeout);
+				ret = suniv_spi_pio_chunk(base, ctx, chunk, start, timeout,
+							  cfg->overrun_char);
 			}
 #else
-			ret = suniv_spi_pio_chunk(base, ctx, chunk, start, timeout);
+			ret = suniv_spi_pio_chunk(base, ctx, chunk, start, timeout,
+						  cfg->overrun_char);
 #endif
 		}
 
@@ -1238,6 +1255,7 @@ static int spi_suniv_init(const struct device *dev)
 		.clock_subsys = (clock_control_subsys_t)DT_INST_PHA(n, clocks, clkid),             \
 		.reset = RESET_DT_SPEC_INST_GET(n),                                                \
 		.base = DT_INST_REG_ADDR(n),                                                       \
+		.overrun_char = (uint8_t)DT_INST_PROP_OR(n, overrun_character, 0xFF),              \
 		SPI_SUNIV_DMA_CFG(n) SPI_SUNIV_DMA_BUFFER_CFG(n)};                                 \
 	static struct spi_suniv_data spi_suniv_data_##n = {                                        \
 		SPI_CONTEXT_INIT_LOCK(spi_suniv_data_##n, ctx),                                    \
