@@ -4,9 +4,11 @@
 description: |
   Allwinner suniv boot mailbox.
 
-  The bootloader and the application share a 32-byte mailbox at the end of
-  the reliable low SRAM window. Offset 24 is the application-to-bootloader
-  FEL request; offset 28 is the DRAM size detected by the bootloader.
+  The bootloader and the application share a 64-byte mailbox at the end of
+  the reliable low SRAM window (0x7fc0-0x7fff). boot_record carries the
+  validity magic, layout version, feature flags and the consecutive-boot
+  counter; fel_request is the application-to-bootloader FEL request and
+  dram_size_mb is the DRAM size detected by the bootloader.
 
 compatible: "allwinner,suniv-boot-mailbox"
 
@@ -15,4 +17,4 @@ include: [base.yaml]
 properties:
   reg:
     required: true
-    description: 32-byte mailbox window in SRAM.
+    description: 64-byte mailbox window in SRAM.
