@@ -268,6 +268,12 @@
 			reg = <0x01c06000 0x1000>;
 			clocks = <&cctl CLK_BUS_SPI1>;
 			resets = <&rctl RST_BUS_SPI1>;
+			/*
+			 * No DMA by default: NDMA 2/3 belong to the audio
+			 * codec and the DDMA block (channels 4-7) has no
+			 * SPI request lines.  A board overlay may opt in
+			 * to SPI1 DMA when the codec is disabled.
+			 */
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "disabled";
@@ -364,6 +370,7 @@
 				 <&cctl CLK_CODEC>;
 			clock-names = "bus", "pll", "codec";
 			resets = <&rctl RST_BUS_CODEC>;
+			/* SPI1 may borrow these when the codec is off; see spi1. */
 			dmas = <&dma 2>, <&dma 3>;
 			dma-names = "tx", "rx";
 			status = "disabled";
