@@ -19,22 +19,26 @@ repository.
 
 ## Apply or revert
 
-Apply the patches from the workspace root:
+This directory only holds the patches. They are applied by the shared runner
+in `patches/apply.py`, which walks every series in the order given by
+`patches/series`. From the workspace root:
 
 ```sh
-python zephyr-suniv/patches/arm9/apply.py zephyr
+python zephyr-suniv/patches/apply.py zephyr
 ```
 
-To revert, pass the Zephyr directory and `revert`:
+To handle this series alone, add `--series arm9`; to revert it, pass `revert`:
 
 ```sh
-python zephyr-suniv/patches/arm9/apply.py zephyr revert
+python zephyr-suniv/patches/apply.py zephyr revert --series arm9
+python zephyr-suniv/patches/apply.py zephyr status
 ```
 
-When applying without a checkout argument, the script uses `ZEPHYR_BASE` or the
-sibling `zephyr` checkout.
-Git stages patch changes in the Zephyr checkout. When compatible changes are
-already staged, the tool resumes from the applied prefix of the series.
+When the checkout is omitted the runner uses `ZEPHYR_BASE` or the sibling
+`zephyr` checkout. It stages what it applies and resumes every series from its
+applied prefix; `status` reports progress without modifying the worktree. A
+series applied by hand with `git apply` is reported as `worktree` and has to be
+staged before the runner manages it.
 
 ## Patches
 

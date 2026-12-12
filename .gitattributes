@@ -1,1 +1,1 @@
-/patches/arm9/*.patch text eol=lf
+/patches/**/*.patch text eol=lf

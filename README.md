@@ -8,6 +8,10 @@ Out-of-tree Zephyr support for the Allwinner **suniv** family
 This repository contains the SoC support, boards, devicetree, drivers and the
 ARM9 patch series.
 
+This repository is part of the **suniv Zephyr workspace**: see
+[suniv-zephyr-meta](https://github.com/Evlers/suniv-zephyr-meta) for the west
+manifest, environment setup and the complete build and flashing workflow.
+
 ## Support
 
 Status: `verified` means tested on hardware; `implemented` means code is
@@ -83,7 +87,10 @@ zephyr-suniv/
 │   │   └── f1c200s.dtsi       # F1C200s 64 MiB DRAM override
 │   └── bindings/              # devicetree bindings
 ├── include/zephyr/dt-bindings/ # public DT macros
-└── patches/arm9/              # ARM9 patch series for Zephyr v4.5
+└── patches/
+    ├── apply.py               # shared runner for every series
+    ├── series                 # series order used by apply.py
+    └── arm9/                  # ARM9 patch series for Zephyr v4.5
 ```
 
 ## Module
@@ -119,12 +126,14 @@ Requirements: a Zephyr v4.5.0 west workspace, Python/west, an ARM GNU
 `arm-none-eabi` toolchain, and `xfel` if FEL loading is used.
 
 1. Prepare the Zephyr v4.5.0 checkout and its west workspace.
-2. From this repository's root, apply the ARM9 patches with the workspace Python.
-   Pass the path to your Zephyr checkout:
+2. From this repository's root, apply every patch series with the workspace
+   Python. Pass the path to your Zephyr checkout:
 
    ```sh
-   python patches/arm9/apply.py "/path/to/zephyr"
+   python patches/apply.py "/path/to/zephyr"
    ```
+
+   `python patches/apply.py "/path/to/zephyr" status` reports what is applied.
 
 3. Export the toolchain and Zephyr paths:
 

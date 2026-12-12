@@ -7,6 +7,10 @@ Allwinner **suniv** 系列（F1C100s / F1C200s，ARM926EJ-S，ARMv5TEJ）的
 
 本仓库包含 SoC、板级、devicetree、驱动和 ARM9 补丁。
 
+本仓库是 **suniv Zephyr 工作区**的一部分：west manifest、环境设置以及完整的
+构建和烧录流程见
+[suniv-zephyr-meta](https://github.com/Evlers/suniv-zephyr-meta)。
+
 ## 支持情况
 
 状态说明：`verified` 表示已在硬件验证；`implemented` 表示代码已实现但尚未
@@ -81,7 +85,10 @@ zephyr-suniv/
 │   │   └── f1c200s.dtsi       # F1C200s 64 MiB DRAM 覆盖
 │   └── bindings/              # devicetree binding
 ├── include/zephyr/dt-bindings/ # 公共 DT 宏
-└── patches/arm9/              # Zephyr v4.5 的 ARM9 补丁系列
+└── patches/
+    ├── apply.py               # 所有补丁系列共用的运行器
+    ├── series                 # apply.py 使用的系列顺序
+    └── arm9/                  # Zephyr v4.5 的 ARM9 补丁系列
 ```
 
 ## 模块
@@ -117,11 +124,13 @@ evlers_reel
 工具链；使用 FEL 时还需要 `xfel`。
 
 1. 准备 Zephyr v4.5.0 检出和 west 工作区。
-2. 在本仓库根目录使用工作区的 Python 应用 ARM9 补丁，并传入 Zephyr 检出路径：
+2. 在本仓库根目录使用工作区的 Python 应用所有补丁系列，并传入 Zephyr 检出路径：
 
    ```sh
-   python patches/arm9/apply.py "/path/to/zephyr"
+   python patches/apply.py "/path/to/zephyr"
    ```
+
+   `python patches/apply.py "/path/to/zephyr" status` 可以查看已应用情况。
 
 3. 导出工具链和 Zephyr 路径：
 

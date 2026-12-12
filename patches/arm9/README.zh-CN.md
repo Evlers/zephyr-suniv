@@ -17,21 +17,24 @@ module hook 可用。
 
 ## 应用和撤销
 
-在工作区根目录应用补丁：
+本目录只保存补丁，由 `patches/apply.py` 统一应用：它按 `patches/series`
+给出的顺序遍历所有系列。在工作区根目录执行：
 
 ```sh
-python zephyr-suniv/patches/arm9/apply.py zephyr
+python zephyr-suniv/patches/apply.py zephyr
 ```
 
-撤销补丁时传入 Zephyr 目录和 `revert`：
+只处理本系列时加 `--series arm9`；撤销时再加 `revert`：
 
 ```sh
-python zephyr-suniv/patches/arm9/apply.py zephyr revert
+python zephyr-suniv/patches/apply.py zephyr revert --series arm9
+python zephyr-suniv/patches/apply.py zephyr status
 ```
 
-应用时省略 Zephyr 目录，脚本会优先使用 `ZEPHYR_BASE`，其次查找同级的 `zephyr`
-检出目录。Git 会暂存补丁改动。如果索引中已有按顺序应用的部分
-补丁，脚本会从这一状态继续。
+省略 Zephyr 目录时，脚本优先使用 `ZEPHYR_BASE`，其次查找同级的 `zephyr`
+检出目录。脚本会暂存它应用的改动，并从每个系列已应用的前缀继续；
+`status` 只报告进度，不修改工作区。手工用 `git apply` 应用过的系列会显示为
+`worktree`，需要先暂存，脚本才会接管。
 
 ## 补丁
 
