@@ -60,7 +60,7 @@ These SoC blocks do not have a driver in this repository yet.
 
 | Block | Peripherals |
 | --- | --- |
-| Display extras | i8080, TV CVBS, DE write-back |
+| Display extras | i8080, TV CVBS, DE write-back, de-interlacer |
 | Video input | CSI, CVBS/TVD |
 | Video codec | H.264/MPEG/JPEG |
 | Audio extras | I2S/PCM, OWA/S/PDIF |

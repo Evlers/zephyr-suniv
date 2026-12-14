@@ -14,7 +14,7 @@
 #include <zephyr/device.h>
 #include <zephyr/drivers/display.h>
 
-/* Source pixel formats accepted by suniv_display_present_rect(). */
+/* Source pixel formats accepted by suniv_display_present_scaled(). */
 #define SUNIV_DISPLAY_FMT_RGB565	0x01U
 #define SUNIV_DISPLAY_FMT_YUYV		0x02U
 
@@ -279,10 +279,29 @@ void suniv_display_debug_fail_next_load(const struct device *dev);
 /**
  * @brief Present and scale an externally allocated frame through the DEFE.
  *
- * The DE1.0 frontend scales the source into the destination rectangle and
- * feeds DEBE LAYER0 through its video channel, replacing the layer's SDRAM
- * source.  There is no copy of the scaled result: the frontend streams the
- * pixels into the backend.  The display must already be unblanked.
+ * The source buffer is @p src_w x @p src_h pixels; the destination rectangle
+ * on the panel is given by @p dst_x, @p dst_y, @p dst_w and @p dst_h.  The
+ * DE1.0 frontend scales the source into that rectangle and converts its
+ * format, then streams it into the DEBE layer selected by @p layer.  There
+ * is no copy of the scaled result.  The display must already be unblanked.
+ *
+ * Layer 0 is the primary layer: the stream replaces LAYER0's SDRAM source,
+ * so present_fb()/write()/clear() stop the frontend before they touch
+ * LAYER0.  Layers 1..3 are overlay layers: LAYER0 keeps scanning its
+ * framebuffer and the stream is composited above it (pipe 1, priority 1,
+ * opaque XRGB8888).  While the stream feeds an overlay layer, presenting
+ * LAYER0 frames does not stop it.  A layer that is consuming the stream
+ * cannot be configured with suniv_display_plane_configure() (-EBUSY).
+ *
+ * The frontend feeds one layer at a time; selecting another layer stops the
+ * previous stream.  After the function returns the caller must not modify
+ * the source buffer until another call moves the frontend to a different
+ * buffer or suniv_display_scaled_stop() is called.
+ *
+ * Do not use this function for a same-size partial refresh: it scales and
+ * converts a source frame, it does not submit a dirty rectangle of an
+ * existing panel-sized framebuffer.  Use suniv_display_present_fb() with a
+ * dirty rectangle for that.
  *
  * Source formats:
  * - SUNIV_DISPLAY_FMT_RGB565: packed rows, pitch = src_w * 2.  The words
@@ -296,18 +315,14 @@ void suniv_display_debug_fail_next_load(const struct device *dev);
  *   the source range from the CPU cache before the frontend reads it.  This
  *   path has not been exercised on hardware yet.
  *
- * When the source matches the panel and the destination is the whole
- * panel, the call is identical to suniv_display_present_fb(): the original
- * zero-copy DEBE scanout is used and the frontend stays off.
- *
- * While the DEFE is active, the driver's internal framebuffers are not
- * being scanned.  Any other display API call (write, clear, present,
- * blanking) first stops the frontend and restores LAYER0 to 1:1 RGB565
- * scanout.  After this function returns, the caller must not modify the
- * source buffer until a later call has moved the frontend to another one.
+ * For layer 0, when the source matches the panel, the destination is the
+ * whole panel and the layer format is RGB565, the zero-copy DEBE scanout is
+ * used and the frontend stays off.
  *
  * @param dev   Display device.
- * @param fb    32-byte aligned packed source frame.
+ * @param layer DEBE layer, 0..3.
+ * @param fb    32-byte aligned packed source frame, @p src_w * @p src_h
+ *              pixels in @p fmt.
  * @param fmt   SUNIV_DISPLAY_FMT_RGB565 or SUNIV_DISPLAY_FMT_YUYV.
  * @param src_w Source width in pixels.
  * @param src_h Source height in pixels.
@@ -317,16 +332,33 @@ void suniv_display_debug_fail_next_load(const struct device *dev);
  * @param dst_h Scaled height in pixels (source height output).
  *
  * @retval 0 Success.
- * @retval -EINVAL Invalid dimensions, position or scaling ratio.
+ * @retval -EINVAL Invalid layer, dimensions, position or scaling ratio.
+ * @retval -EBUSY The overlay layer has an SDRAM plane configured.
  * @retval -ENOTSUP Unsupported format or CONFIG_DISPLAY_SUNIV_FE disabled.
  * @retval -ENOMEM No heap for the RGB565 staging buffer.
  * @retval -EAGAIN Display is blanked.
  * @retval -EIO Display engine fault.
  * @retval -ETIMEDOUT No VSYNC or DEBE load timeout.
  */
-int suniv_display_present_rect(const struct device *dev, const void *fb,
-			       uint32_t fmt, uint16_t src_w, uint16_t src_h,
-			       uint16_t dst_x, uint16_t dst_y,
-			       uint16_t dst_w, uint16_t dst_h);
+int suniv_display_present_scaled(const struct device *dev, uint8_t layer,
+				 const void *fb, uint32_t fmt,
+				 uint16_t src_w, uint16_t src_h,
+				 uint16_t dst_x, uint16_t dst_y,
+				 uint16_t dst_w, uint16_t dst_h);
+
+/**
+ * @brief Stop the frontend stream and restore its layer.
+ *
+ * Stops the DEFE, clears VDOEN on the layer that was consuming the stream
+ * and restores LAYER0 to 1:1 scanout when the stream fed LAYER0.  No-op when
+ * no stream is active.
+ *
+ * @param dev Display device.
+ *
+ * @retval 0 Success.
+ * @retval -EINVAL dev is NULL.
+ * @retval -ETIMEDOUT The DEBE load did not complete.
+ */
+int suniv_display_scaled_stop(const struct device *dev);
 
 #endif /* ZEPHYR_DRIVERS_DISPLAY_SUNIV_DISPLAY_H_ */

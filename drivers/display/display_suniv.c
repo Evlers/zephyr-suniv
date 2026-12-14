@@ -272,6 +272,8 @@ struct suniv_display_data {
 	uint32_t fe_conversions;
 	uint32_t fe_errors;
 	bool fe_active;
+	/* DEBE layer currently fed by the frontend; valid while fe_active. */
+	uint8_t fe_layer;
 	bool dither_enabled;
 	bool global_alpha_enabled;
 	uint8_t global_alpha;
@@ -353,6 +355,20 @@ static uint32_t suniv_debe_attr0_value(const struct device *dev, bool video)
 	return attr0;
 }
 
+static uint32_t suniv_layer_mode_en(uint8_t layer)
+{
+	switch (layer) {
+	case 0U:
+		return DEBE_MODE_LAYER0_EN;
+	case 1U:
+		return DEBE_MODE_LAYER1_EN;
+	case 2U:
+		return DEBE_MODE_LAYER2_EN;
+	default:
+		return DEBE_MODE_LAYER3_EN;
+	}
+}
+
 static uint32_t suniv_debe_mode_start_value(const struct device *dev)
 {
 	const struct suniv_display_data *data = dev->data;
@@ -367,6 +383,12 @@ static uint32_t suniv_debe_mode_start_value(const struct device *dev)
 	if (data->plane_enabled[3]) {
 		mode |= DEBE_MODE_LAYER3_EN;
 	}
+	/* A frontend stream on an overlay layer must stay enabled even though
+	 * that layer has no SDRAM plane configuration. */
+	if (data->fe_active && data->fe_layer != 0U) {
+		mode |= suniv_layer_mode_en(data->fe_layer);
+	}
+
 	return mode;
 }
 
@@ -775,20 +797,32 @@ static int suniv_debe_recover_presented(const struct device *dev)
  * (display_write/clear/present_fb) programs a new address right after this,
  * so the manual load that follows publishes the restored attributes together
  * with the new buffer.  This is the reverse of the switch performed in
- * suniv_display_present_rect().
+ * suniv_display_present_scaled().
  */
 static void suniv_display_fe_leave_locked(const struct device *dev)
 {
 #if defined(CONFIG_DISPLAY_SUNIV_FE)
 	const struct suniv_display_config *cfg = dev->config;
 	struct suniv_display_data *data = dev->data;
+	uint8_t layer = data->fe_layer;
 
 	if (!data->fe_active) {
 		return;
 	}
 	suniv_fe_stop(cfg->defe);
 	data->fe_active = false;
+	data->fe_layer = 0U;
 	if (data->blanked || data->debe_fault) {
+		return;
+	}
+
+	if (layer != 0U) {
+		/* Overlay layer: drop the video channel and the layer enable
+		 * bit.  Its SDRAM registers were never programmed, so the
+		 * layer must not be scanned after the stream stops. */
+		suniv_debe_write(dev, suniv_layer_regs[layer].attr0, 0U);
+		suniv_debe_write(dev, DEBE_MODE,
+				 suniv_debe_mode_start_value(dev));
 		return;
 	}
 
@@ -807,10 +841,17 @@ static void suniv_display_fe_leave_locked(const struct device *dev)
 #endif
 }
 
-/* Stop the frontend before LAYER0 is reprogrammed. */
+/*
+ * LAYER0 presents only need to stop the frontend when the frontend owns
+ * LAYER0.  A video stream on an overlay layer keeps running underneath.
+ */
 static void suniv_display_fe_leave_layer0_locked(const struct device *dev)
 {
-	suniv_display_fe_leave_locked(dev);
+	const struct suniv_display_data *data = dev->data;
+
+	if (data->fe_active && data->fe_layer == 0U) {
+		suniv_display_fe_leave_locked(dev);
+	}
 }
 
 static void suniv_display_fail_safe(const struct device *dev)
@@ -1869,10 +1910,11 @@ static void suniv_display_clean_rect(const struct device *dev, uint8_t *fb,
  * path and the scaled path are two sources for the same layer and switch
  * cleanly through the manual DEBE load.
  */
-int suniv_display_present_rect(const struct device *dev, const void *fb,
-			       uint32_t fmt, uint16_t src_w, uint16_t src_h,
-			       uint16_t dst_x, uint16_t dst_y,
-			       uint16_t dst_w, uint16_t dst_h)
+int suniv_display_present_scaled(const struct device *dev, uint8_t layer,
+				 const void *fb, uint32_t fmt,
+				 uint16_t src_w, uint16_t src_h,
+				 uint16_t dst_x, uint16_t dst_y,
+				 uint16_t dst_w, uint16_t dst_h)
 {
 	const struct suniv_display_config *cfg;
 	struct suniv_display_data *data;
@@ -1881,7 +1923,7 @@ int suniv_display_present_rect(const struct device *dev, const void *fb,
 	int ret;
 #endif
 
-	if (dev == NULL || fb == NULL) {
+	if (dev == NULL || fb == NULL || layer > 3U) {
 		return -EINVAL;
 	}
 	cfg = dev->config;
@@ -1901,8 +1943,9 @@ int suniv_display_present_rect(const struct device *dev, const void *fb,
 	}
 
 	/* Same size, same place, same format: keep the original zero-copy
-	 * DEBE scanout and leave the frontend off. */
-	if (fmt == SUNIV_DISPLAY_FMT_RGB565 &&
+	 * DEBE scanout and leave the frontend off.  Only meaningful on
+	 * LAYER0; an overlay layer always goes through the frontend. */
+	if (layer == 0U && fmt == SUNIV_DISPLAY_FMT_RGB565 &&
 	    cfg->bytes_per_pixel == 2U &&
 	    src_w == cfg->width && src_h == cfg->height &&
 	    dst_x == 0U && dst_y == 0U &&
@@ -1927,7 +1970,12 @@ int suniv_display_present_rect(const struct device *dev, const void *fb,
 		ret = -EIO;
 		goto out;
 	}
-	if (data->fe_active) {
+	if (layer != 0U && data->plane_enabled[layer]) {
+		/* The layer is in use as an SDRAM overlay. */
+		ret = -EBUSY;
+		goto out;
+	}
+	if (data->fe_active && data->fe_layer != layer) {
 		/* The frontend can feed only one layer at a time. */
 		suniv_display_fe_leave_locked(dev);
 	}
@@ -1985,20 +2033,44 @@ int suniv_display_present_rect(const struct device *dev, const void *fb,
 		data->fe_active = true;
 	}
 	suniv_fe_program_frame(cfg->defe, &frame);
+	data->fe_layer = layer;
 
-	/* LAYER0 consumes the frontend stream; its size/position describe the
-	 * destination rectangle on the panel.  FBFMT is XRGB8888 because the
-	 * frontend output stage always produces packed 32-bit RGB. */
-	suniv_debe_write(dev, DEBE_LAYER0_ATTR0,
-			 suniv_debe_attr0_value(dev, true));
-	suniv_debe_write(dev, DEBE_LAYER0_ATTR1,
-			 DEBE_LAYER0_ATTR1_XRGB8888 |
-				 (cfg->bgr_order ?
-					  DEBE_LAYER0_ATTR1_BGR_SWAP : 0U));
-	suniv_debe_write(dev, DEBE_LAYER0_SIZE,
-			 ((uint32_t)(dst_h - 1U) << 16) | (dst_w - 1U));
-	suniv_debe_write(dev, DEBE_LAYER0_POS,
-			 ((uint32_t)dst_y << 16) | dst_x);
+	if (layer == 0U) {
+		/* LAYER0 consumes the frontend stream; its size/position
+		 * describe the destination rectangle on the panel.  FBFMT is
+		 * XRGB8888 because the frontend output stage always produces
+		 * packed 32-bit RGB. */
+		suniv_debe_write(dev, DEBE_LAYER0_ATTR0,
+				 suniv_debe_attr0_value(dev, true));
+		suniv_debe_write(dev, DEBE_LAYER0_ATTR1,
+				 DEBE_LAYER0_ATTR1_XRGB8888 |
+					 (cfg->bgr_order ?
+						  DEBE_LAYER0_ATTR1_BGR_SWAP : 0U));
+		suniv_debe_write(dev, DEBE_LAYER0_SIZE,
+				 ((uint32_t)(dst_h - 1U) << 16) | (dst_w - 1U));
+		suniv_debe_write(dev, DEBE_LAYER0_POS,
+				 ((uint32_t)dst_y << 16) | dst_x);
+	} else {
+		/* Overlay layer: pipe 1, priority 1, no global alpha.  The
+		 * layer has no SDRAM source while VDOEN is set, so its
+		 * stride and address registers stay untouched. */
+		const struct suniv_layer_regs *regs =
+			&suniv_layer_regs[layer];
+		uint32_t attr0 = ((uint32_t)1U << 10) | BIT(15) |
+				 DEBE_LAYER0_ATTR0_VDOEN;
+
+		suniv_debe_write(dev, regs->size,
+				 ((uint32_t)(dst_h - 1U) << 16) | (dst_w - 1U));
+		suniv_debe_write(dev, regs->pos,
+				 ((uint32_t)dst_y << 16) | dst_x);
+		suniv_debe_write(dev, regs->attr0, attr0);
+		suniv_debe_write(dev, regs->attr1,
+				 DEBE_LAYER0_ATTR1_XRGB8888 |
+					 (cfg->bgr_order ?
+						  DEBE_LAYER0_ATTR1_BGR_SWAP : 0U));
+		suniv_debe_write(dev, DEBE_MODE,
+				 suniv_debe_mode_start_value(dev));
+	}
 	suniv_debe_write(dev, DEBE_REG_CTRL,
 			 DEBE_REG_LOAD_MANUAL | DEBE_REG_LOAD_START);
 	ret = suniv_debe_wait_load(dev, DEBE_LOAD_TIMEOUT_MS);
@@ -2028,6 +2100,34 @@ out:
 	k_mutex_unlock(&data->lock);
 	return ret;
 #endif
+}
+
+int suniv_display_scaled_stop(const struct device *dev)
+{
+	struct suniv_display_data *data;
+	int ret = 0;
+
+	if (dev == NULL) {
+		return -EINVAL;
+	}
+	data = dev->data;
+
+	k_mutex_lock(&data->lock, K_FOREVER);
+	if (data->fe_active) {
+		suniv_display_fe_leave_locked(dev);
+		if (!data->blanked && !data->debe_fault) {
+			suniv_debe_write(dev, DEBE_REG_CTRL,
+					 DEBE_REG_LOAD_MANUAL |
+						 DEBE_REG_LOAD_START);
+			ret = suniv_debe_wait_load(dev, DEBE_LOAD_TIMEOUT_MS);
+			if (ret != 0) {
+				data->debe_load_timeouts++;
+			}
+		}
+	}
+	k_mutex_unlock(&data->lock);
+
+	return ret;
 }
 
 static int suniv_display_set_brightness(const struct device *dev,
@@ -2369,6 +2469,11 @@ int suniv_display_plane_configure(const struct device *dev, uint8_t plane,
 	}
 
 	k_mutex_lock(&data->lock, K_FOREVER);
+	if (data->fe_active && plane == data->fe_layer) {
+		/* The layer is consuming the frontend video stream. */
+		k_mutex_unlock(&data->lock);
+		return -EBUSY;
+	}
 	data->plane_cfg[plane] = *cfg;
 	data->plane_enabled[plane] = cfg->enable;
 
