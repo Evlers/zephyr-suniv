@@ -376,13 +376,13 @@
 	height = <800>;
 	panel-format = "rgb565";
 	framebuffer-format = "argb8888";
-	pixel-clock = <16000000>;
-	hsync-back-porch = <8>;
-	hsync-front-porch = <40>;
-	hsync-pulse-width = <2>;
-	vsync-back-porch = <8>;
+	pixel-clock = <26666666>;
+	hsync-back-porch = <30>;
+	hsync-front-porch = <30>;
+	hsync-pulse-width = <10>;
+	vsync-back-porch = <15>;
 	vsync-front-porch = <12>;
-	vsync-pulse-width = <2>;
+	vsync-pulse-width = <4>;
 	/* Reference BSP: HSYNC/VSYNC not inverted, DE active high, DCLK inverted. */
 	de-active-high;
 	pixelclk-active-falling;
@@ -405,6 +405,15 @@
 };
 
 &cpu0 {
-	/* Verified on Evlers Reel hardware; the SoC default is 408 MHz. */
+	/*
+	 * Overclock: the SoC is rated for 408 MHz.  720 MHz has been measured
+	 * stable on Evlers Reel (PLL_CPU readback 0x90001d00, stable bit set;
+	 * 60 s smoke clean) and lifts the LVGL 16-scene average from 49 to
+	 * 55 fps (mean render 14 -> 9 ms) versus the rated frequency.  The
+	 * board is an evaluation target, so 720 MHz stays the default; set
+	 * 408000000 for spec operation.  soc_clock_init() programs the PLL
+	 * with the manual sequence and falls back to 408 MHz, then OSC24M,
+	 * if it does not lock.
+	 */
 	clock-frequency = <720000000>;
 };
