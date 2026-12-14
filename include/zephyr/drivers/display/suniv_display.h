@@ -20,6 +20,7 @@
 
 struct suniv_display_stats {
 	uint32_t frame_count;
+	/* Present submissions (historic name kept for the stats output). */
 	uint32_t swap_count;
 	uint32_t vsync_count;
 	uint32_t vsync_timeouts;
@@ -27,11 +28,36 @@ struct suniv_display_stats {
 	uint32_t frame_drops;
 	uint32_t dma_copy_count;
 	uint32_t dma_fallback_count;
+#if defined(CONFIG_DISPLAY_SUNIV_TIMING_STATS)
+	uint32_t clean_cycles;
+	uint32_t clean_count;
+	/* Time in suniv_display_wait_presented(), all calls. */
+	uint32_t vsync_wait_cycles;
+	/* Calls that had to wait for the fence, and their time. */
+	uint32_t vsync_wait_count;
+	uint32_t vsync_wait_blocked_cycles;
+	uint32_t vsync_wait_blocked_count;
+	/* Time programming the DEBE address and LOAD_START. */
+	uint32_t submit_cycles;
+	uint32_t submit_count;
+	uint32_t debe_load_cycles;
+	uint32_t lap_count;
+#if defined(CONFIG_DISPLAY_SUNIV_SWAP_STATS)
+	/* VSYNCs that followed a submission since the previous VSYNC. */
+	uint32_t address_switch_count;
+	/* Submissions replaced before a VSYNC. */
+	uint32_t overwritten_count;
+	uint32_t first_vsync_cycle;
+	uint32_t last_vsync_cycle;
+	/* Sum of submission intervals < 50 ms (scene setup excluded). */
+	uint32_t active_cycles;
+	uint32_t excluded_cycles;
+	uint32_t gap_count;
+#endif
+#endif
 	uint32_t fe_frames;
 	uint32_t fe_conversions;
 	uint32_t fe_errors;
-	uint8_t front;
-	uint8_t back;
 	uint8_t brightness;
 	bool blanked;
 };
@@ -157,30 +183,98 @@ struct suniv_display_plane_cfg {
 int suniv_display_plane_configure(const struct device *dev, uint8_t plane,
 				  const struct suniv_display_plane_cfg *cfg);
 
+/** Dirty rectangle for suniv_display_present_fb(), in panel pixels. */
+struct suniv_display_rect {
+	uint16_t x;
+	uint16_t y;
+	uint16_t w;
+	uint16_t h;
+};
+
 /**
- * @brief Present an externally allocated RGB565 frame at the next VSYNC.
+ * @brief Declare how many framebuffers the producer rotates.
  *
- * The buffer must match the panel resolution and pitch and contain RGB565
- * data, for example a captured CSI frame.  The DEBE scans it directly; no
- * copy is made.  The driver cleans the buffer from the CPU data cache before
- * switching scanout.  The caller must keep the buffer alive while it can
- * still be scanned.
+ * The driver does not allocate or otherwise track the framebuffers; the
+ * count only selects the suniv_display_wait_presented() fence policy.  With
+ * two buffers it waits for one VSYNC after the last present; with three or
+ * more it allows count-1 frames in flight.  Call before the first present.
  *
- * This bypasses the driver's internal front/back framebuffers: they are not
- * updated, so a later partial display_write() or display_read() has a stale
- * baseline until a full-frame write (or clear) is issued.  The display must
- * already be unblanked with display_blanking_off().
- *
- * @param dev Display device.
- * @param fb  32-byte aligned frame buffer, width * height * 2 bytes.
+ * @param dev   Display device.
+ * @param count Number of buffers the producer rotates (at least 2).
  *
  * @retval 0 Success.
- * @retval -EINVAL Invalid argument.
- * @retval -EAGAIN Display is blanked.
- * @retval -EIO Display engine fault.
- * @retval -ETIMEDOUT No VSYNC or DEBE load timeout.
+ * @retval -EINVAL dev is NULL or count is below 2.
+ * @retval -EBUSY A frame was already presented.
  */
-int suniv_display_present(const struct device *dev, const void *fb);
+int suniv_display_set_present_buffers(const struct device *dev, uint8_t count);
+
+/**
+ * @brief Present a producer-owned framebuffer without waiting for VSYNC.
+ *
+ * Cleans the dirty area from the CPU data cache, programs the DEBE address
+ * and starts a manual load.  The driver does not own or validate the buffer;
+ * it must cover the panel and stay alive while it can still be scanned.  The
+ * call does not wait: the producer must call suniv_display_wait_presented()
+ * from the flush-wait callback before reusing the buffer.
+ *
+ * @param dev   Display device.
+ * @param fb    Framebuffer to present.
+ * @param dirty Area written since the previous present, or NULL when the
+ *              whole framebuffer was updated.  NULL means the whole frame is
+ *              cleaned; the rectangle never scales or repositions the buffer.
+ *
+ * @retval 0 Success.
+ * @retval -EINVAL dev/fb is invalid or dirty exceeds the panel.
+ * @retval -EAGAIN Display is blanked or not started.
+ * @retval -EIO Display engine fault.
+ */
+int suniv_display_present_fb(const struct device *dev, const void *fb,
+			     const struct suniv_display_rect *dirty);
+
+/**
+ * @brief Fence the last presented frame before reusing its buffer.
+ *
+ * With two framebuffers it waits until one VSYNC passed since the last
+ * present.  With three or more it allows count-1 frames in flight.  The wait
+ * time is accounted in the driver timing stats.
+ *
+ * @retval 0 The fence passed.
+ * @retval -EINVAL dev is NULL.
+ * @retval -EAGAIN Display is blanked or not started.
+ * @retval -ETIMEDOUT No VSYNC before the configured timeout.
+ */
+int suniv_display_wait_presented(const struct device *dev);
+
+/**
+ * @brief Return the last buffer handed to the DEBE.
+ *
+ * NULL before the first present.  Blanking off restores this buffer and a
+ * load-timeout recovery reprograms it.  With no internal framebuffer
+ * (CONFIG_DISPLAY_SUNIV_INTERNAL_FB=n) there is no fallback before the first
+ * present.
+ */
+const void *suniv_display_last_presented(const struct device *dev);
+
+#if defined(CONFIG_DISPLAY_SUNIV_SWAP_STATS)
+/**
+ * @brief Read back the DEBE LAYER0 address register (diagnostics).
+ *
+ * Returns the address currently programmed in the layer-0 registers, which
+ * is the scanout buffer after a load has been acknowledged.
+ */
+const void *suniv_display_get_scan_buffer(const struct device *dev);
+#endif /* CONFIG_DISPLAY_SUNIV_SWAP_STATS */
+
+#if defined(CONFIG_DISPLAY_SUNIV_TEST_HOOKS)
+/**
+ * @brief Force the next blocking DEBE load to time out (test only).
+ *
+ * The following suniv_display_write()/clear()/blanking_off() load is given a
+ * zero timeout, exercising the recovery path.  The recovery load itself uses
+ * the normal timeout.
+ */
+void suniv_display_debug_fail_next_load(const struct device *dev);
+#endif /* CONFIG_DISPLAY_SUNIV_TEST_HOOKS */
 
 /**
  * @brief Present and scale an externally allocated frame through the DEFE.
@@ -203,7 +297,7 @@ int suniv_display_present(const struct device *dev, const void *fb);
  *   path has not been exercised on hardware yet.
  *
  * When the source matches the panel and the destination is the whole
- * panel, the call is identical to suniv_display_present(): the original
+ * panel, the call is identical to suniv_display_present_fb(): the original
  * zero-copy DEBE scanout is used and the frontend stays off.
  *
  * While the DEFE is active, the driver's internal framebuffers are not

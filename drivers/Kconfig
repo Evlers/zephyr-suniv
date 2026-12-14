@@ -154,7 +154,9 @@ config DISPLAY_SUNIV
 	  DE1.0 backend + TCON0 RGB scanout.  The display engine reads the
 	  framebuffer directly from DRAM; the generic DMA is used only for
 	  optional full-width buffer copies.  TCON IRQ 29 supplies VSYNC for
-	  tear-free double-buffer swaps.  Panel control devices initialize
+	  tear-free presentation.  The driver does not allocate the frames it
+	  scans: producers pass their own buffers to
+	  suniv_display_present_fb().  Panel control devices initialize
 	  themselves independently and are not part of this driver.
 
 if DISPLAY_SUNIV
@@ -169,47 +171,123 @@ config DISPLAY_SUNIV_VSYNC_TIMEOUT_MS
 	range 10 1000
 	help
 	  Time to wait for a TCON VSYNC interrupt before dropping the pending
-	  frame and returning -ETIMEDOUT. The scanning buffer and front/back
-	  indices are retained, the timeout is counted and logged, and a later
-	  VSYNC can resume normal swaps. The timeout path never forces a swap.
+	  frame and returning -ETIMEDOUT. The last presented buffer is
+	  retained, the timeout is counted and logged, and a later VSYNC can
+	  resume normal presentation. The timeout path never forces a present.
+
+config DISPLAY_SUNIV_DEBE_LOAD_TIMEOUT_MS
+	int "DEBE manual load timeout"
+	default 100
+	range 0 1000
+	help
+	  Time to wait for the DEBE LOAD_START acknowledgement in the blocking
+	  display_write()/clear()/blanking paths.  The async present path does
+	  not wait; this timeout only protects the internal writes and the
+	  unblank handshake.  Set to 0 in a test build to force the load
+	  timeout/recovery path.
+
+config DISPLAY_SUNIV_FB_CALLER_OWNED
+	bool
+	help
+	  Selected by a display consumer that allocates and presents every
+	  framebuffer itself.  The driver then allocates no framebuffer and
+	  makes DISPLAY_SUNIV_INTERNAL_FB default to n.
+
+config DISPLAY_SUNIV_INTERNAL_FB
+	bool "Keep internal framebuffers for display_write()"
+	default y if !DISPLAY_SUNIV_FB_CALLER_OWNED
+	default n
+	help
+	  Allocate the internal framebuffer(s) for the blocking
+	  display_write(), display_clear() and display_read() API.  Frame
+	  presentation never uses them: producers hand their own buffers to
+	  suniv_display_present_fb().
+
+	  With DISPLAY_SUNIV_DOUBLE_BUFFER (the default) a second internal
+	  buffer makes display_write() tear-free.  Without it the DEBE may
+	  scan the buffer while it is being written, so animations and
+	  scrolling can tear.  For caller-owned multi-buffer output disable
+	  this option and present buffers through suniv_display_present_fb()
+	  instead.
+
+	  Disable when every framebuffer is owned by the application.  Those
+	  three calls then return -ENOTSUP, and display_blanking_off() only
+	  restores the last presented buffer.  If nothing has been presented
+	  yet, the panel is unblanked black with DEBE LAYER0 disabled; the
+	  first present enables the layer.
 
 config DISPLAY_SUNIV_DOUBLE_BUFFER
-	bool "Double-buffered scanout with VSYNC-synchronized swaps"
+	bool "Keep two internal framebuffers and swap them at VSYNC"
 	default y
+	depends on DISPLAY_SUNIV_INTERNAL_FB
 	help
-	  Keep two framebuffers and hand scanout between them at VSYNC, so the
-	  panel never scans a buffer that is being written.  A commit waits
-	  for VSYNC and then makes the written buffer the scanout buffer: the
-	  image is tear-free, at the cost of a second framebuffer in RAM and up
-	  to one frame of latency.
+	  Keep two framebuffers for the blocking display_write()/clear()
+	  path and hand scanout between them at VSYNC, so the panel never
+	  scans a buffer while it is being written.  A commit waits for
+	  VSYNC, makes the written buffer the scanout buffer and refreshes
+	  the changed regions in the new back buffer, giving a tear-free
+	  image at the cost of a second framebuffer and up to one frame of
+	  latency.
 
-	  Disable for a single framebuffer: half the memory and no VSYNC wait,
-	  so a write becomes visible on the next scanline pass immediately, but
-	  the panel may scan a frame while it is being written (tearing).  Use
-	  this for applications that prefer latency and throughput over a
-	  tear-free image.
+	  Disable for a single framebuffer: half the memory and no VSYNC
+	  wait, but the panel may scan the frame while it is being written
+	  (tearing).  This option only affects the standard display API
+	  path; callers that present their own buffers through
+	  suniv_display_present_fb() manage their own buffering.
+
+config DISPLAY_SUNIV_TIMING_STATS
+	bool "Collect display hot-path timing statistics"
+	default n
+	help
+	  Accumulate data-cache clean, DEBE submit, VSYNC wait and lap counters
+	  with k_cycle_get_32().  When disabled, the timing fields, every cycle
+	  read and the lap accumulation are compiled out, so the hot path has
+	  zero timing overhead.  Enabled by LV_Z_SUNIV_DIRECT_TIMING.
+
+config DISPLAY_SUNIV_SWAP_STATS
+	bool "Collect swap/VSYNC accounting"
+	default n
+	depends on DISPLAY_SUNIV_TIMING_STATS
+	help
+	  Count the VSYNCs that actually switched the DEBE address, and the
+	  submissions that were replaced by a later submission within the same
+	  VSYNC period.  Used for the swap/vsync ratio, the derived displayed
+	  frame rate and the overwritten-frame count.  Off by default so the
+	  acceptance image keeps its previous hash.
+
+config DISPLAY_SUNIV_TEST_HOOKS
+	bool "Expose fault-injection hooks for tests"
+	default n
+	help
+	  Expose suniv_display_debug_fail_next_load() and the related fault
+	  injection state for cleartest and load-timeout recovery validation.
+	  Keep this disabled in production images.
 
 config DISPLAY_SUNIV_DIRTY_SYNC
-	bool "Synchronize only the regions changed in each frame"
+	bool "Clean only the regions changed by each internal write"
 	default y
-	depends on DISPLAY_SUNIV_DOUBLE_BUFFER
+	depends on DISPLAY_SUNIV_INTERNAL_FB
 	help
-	  With double buffering, track the union of the areas written since the
-	  last commit and refresh only those pixels in the back buffer after
-	  each swap instead of copying the whole frame.
+	  Track the union of the areas written by the internal display_write()
+	  path and clean only those cache lines before the DEBE scans the
+	  internal framebuffer.  Disable to clean the whole frame on every
+	  commit; both settings produce the same pixels.
 
-	  Disable to copy the whole frame to the back buffer after every
-	  commit.  Both settings produce the same pixels; disabling is only
-	  useful to compare against the unoptimized behavior.
-
-	  Single-buffer mode has no back buffer to refresh, but the written
-	  pixels still have to be cleaned from the data cache before the DEBE
-	  scans them.  That dirty cache flush is always used in single-buffer
-	  mode, independent of this option.
+config DISPLAY_SUNIV_AUTO_LOAD
+	bool "Use DEBE auto-load instead of manual LOAD_START"
+	default n
+	help
+	  With auto-load the driver only writes the layer address registers
+	  (REGBUFF_CTRL bit1 cleared) and DEBE latches them at the next frame
+	  boundary.  The manual path sets LOAD_MANUAL and LOAD_START and relies
+	  on DEBE clearing LOAD_START when the load is acknowledged.  Both are
+	  non-blocking in the present path; this option selects which register
+	  sequence to use.
 
 config DISPLAY_SUNIV_DMA_ROW_COPY
 	bool "Copy partial-width rows with DMA block lists"
 	default y
+	depends on DISPLAY_SUNIV_INTERNAL_FB
 	help
 	  Dirty rectangles that do not span the whole framebuffer are not
 	  contiguous because of the row pitch.  Instead of a CPU memcpy, copy
@@ -217,11 +295,11 @@ config DISPLAY_SUNIV_DMA_ROW_COPY
 	  so the driver chains the blocks in software and submits
 	  CONFIG_DMA_SUNIV_MAX_BLOCKS rows per transfer.
 
-	  With double buffering the copy targets the off-screen back buffer,
-	  so it stays invisible until the VSYNC swap.  In single-buffer mode
-	  the copy lands in the scanned framebuffer while it is being
-	  transferred, so the panel may show a partially updated frame during
-	  the copy; the transfer itself is faster than the per-row CPU copy.
+	  With a single internal framebuffer the copy lands in the scanned
+	  frame, so the panel can show a partially updated frame while the
+	  DMA runs; with DISPLAY_SUNIV_DOUBLE_BUFFER it lands in the back
+	  buffer and stays invisible until the VSYNC swap.  The transfer is
+	  still faster than the per-row CPU copy.
 
 	  Disable to keep these copies on the CPU.
 
@@ -230,17 +308,17 @@ config DISPLAY_SUNIV_FE
 	default y
 	help
 	  Compile the DE1.0 display frontend path used by
-	  suniv_display_present_rect().  The frontend scales YUYV (with
+	  suniv_display_present_scaled().  The frontend scales YUYV (with
 	  BT.601 YUV-to-RGB) or XRGB8888 into DEBE LAYER0 and replaces the
 	  layer's SDRAM source through the video channel.  RGB565 sources
 	  are expanded to XRGB8888 in a staging buffer because the DE1.0
 	  frontend has no RGB565 input stage.
 
 	  This does not change the default 1:1 zero-copy scanout:
-	  suniv_display_present() and the internal framebuffer paths keep
+	  suniv_display_present_fb() and the internal framebuffer paths keep
 	  using DEBE LAYER0 directly, and the frontend stays disabled until
-	  the application explicitly calls suniv_display_present_rect() with
-	  a different size or format.
+	  the application explicitly calls suniv_display_present_scaled()
+	  with a different size or format.
 
 endif # DISPLAY_SUNIV
 

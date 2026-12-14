@@ -7,8 +7,10 @@
  *
  * The display engine backend (DEBE) scans the framebuffer directly from
  * DRAM; the generic suniv DMA is only used for optional full-width buffer
- * copies.  TCON IRQ 29 supplies VSYNC, and the driver keeps two framebuffers
- * so a completed frame is swapped at vertical sync instead of tearing.
+ * copies.  TCON IRQ 29 supplies VSYNC.  The driver allocates one, two or
+ * three framebuffers; a producer that owns scanout presents them
+ * asynchronously and fences reuse through suniv_display_wait_presented().
+ * The internal display_write()/clear() path always targets fb0.
  *
  * The controller is panel-agnostic.  Panel control devices initialize
  * themselves independently; their init sequence is not part of this driver.
@@ -48,7 +50,7 @@ LOG_MODULE_REGISTER(display_suniv, CONFIG_DISPLAY_LOG_LEVEL);
 #define DEBE_REG_CTRL		0x870U
 #define DEBE_REG_LOAD_START	BIT(0)
 #define DEBE_REG_LOAD_MANUAL	BIT(1)
-#define DEBE_LOAD_TIMEOUT_MS	100U
+#define DEBE_LOAD_TIMEOUT_MS	CONFIG_DISPLAY_SUNIV_DEBE_LOAD_TIMEOUT_MS
 #define DEBE_RECOVERY_TIMEOUT_MS 100U
 #define DEBE_LAYER0_ATTR0	0x890U
 #define DEBE_LAYER0_ATTR1	0x8a0U
@@ -101,23 +103,43 @@ LOG_MODULE_REGISTER(display_suniv, CONFIG_DISPLAY_LOG_LEVEL);
 #define TCON0_IO_POL_VSYNC_INV	BIT(24)
 #define TCON0_IO_TRI_MASK	GENMASK(27, 0)
 
-#if defined(CONFIG_DISPLAY_SUNIV_DOUBLE_BUFFER)
-#define SUNIV_DISPLAY_NUM_FB	2U
-#else
-#define SUNIV_DISPLAY_NUM_FB	1U
-#endif
-
 /*
- * Single-buffer mode has no back buffer to refresh, but the pixels just
- * written still have to be cleaned from the data cache before the DEBE scans
- * them.  Tracking the written region always pays off there, so dirty flushing
- * is unconditional without a second buffer; with double buffering it is
- * governed by CONFIG_DISPLAY_SUNIV_DIRTY_SYNC.
+ * The internal display_write() path targets the one framebuffer the driver
+ * owns, which the DEBE may scan directly, so the pixels just written must be
+ * cleaned from the data cache before the next commit.  The producer paths
+ * clean the caller's dirty rectangle instead.
  */
-#if !defined(CONFIG_DISPLAY_SUNIV_DOUBLE_BUFFER) || defined(CONFIG_DISPLAY_SUNIV_DIRTY_SYNC)
+#if defined(CONFIG_DISPLAY_SUNIV_INTERNAL_FB) && \
+	defined(CONFIG_DISPLAY_SUNIV_DIRTY_SYNC)
 #define SUNIV_DISPLAY_DIRTY_FLUSH 1
 #else
 #define SUNIV_DISPLAY_DIRTY_FLUSH 0
+#endif
+
+/*
+ * Dirty-region tracking has two consumers: the cache clean in single-buffer
+ * mode (DIRTY_SYNC) and the front-to-back copy when double buffering.  Track
+ * the region whenever either of them needs it; DIRTY_SYNC only selects the
+ * cache-clean strategy.
+ */
+#if defined(CONFIG_DISPLAY_SUNIV_INTERNAL_FB) && \
+	(defined(CONFIG_DISPLAY_SUNIV_DIRTY_SYNC) || \
+	 defined(CONFIG_DISPLAY_SUNIV_DOUBLE_BUFFER))
+#define SUNIV_DISPLAY_DIRTY_TRACK 1
+#else
+#define SUNIV_DISPLAY_DIRTY_TRACK 0
+#endif
+
+#if defined(CONFIG_DISPLAY_SUNIV_INTERNAL_FB) && \
+	defined(CONFIG_DISPLAY_SUNIV_DOUBLE_BUFFER)
+#define SUNIV_DISPLAY_NUM_FB 2U
+#else
+#define SUNIV_DISPLAY_NUM_FB 1U
+#endif
+
+#if defined(CONFIG_DISPLAY_SUNIV_DOUBLE_BUFFER)
+BUILD_ASSERT(SUNIV_DISPLAY_NUM_FB == 2U,
+	     "the double-buffer swap assumes exactly two internal framebuffers");
 #endif
 
 #if defined(CONFIG_DISPLAY_SUNIV_DMA_ROW_COPY)
@@ -172,18 +194,36 @@ struct suniv_display_config {
 };
 
 struct suniv_display_data {
+#if defined(CONFIG_DISPLAY_SUNIV_INTERNAL_FB)
+	/* front is being scanned, back is the write target. */
 	uint8_t *fb[SUNIV_DISPLAY_NUM_FB];
 	uint8_t front;
 	uint8_t back;
+#endif
+	/* Last buffer handed to the DEBE.  NULL before the first present. */
+	const void *last_presented;
+	uint32_t last_present_vsync;
+	/* Number of buffers the caller rotates; selects the fence policy. */
+	uint8_t present_buffers;
+	/* DEBE LAYER0 is enabled.  False after init, blanking_on, fail-safe,
+	 * and a black unblank with no frame; the next present re-enables it. */
+	bool layer_enabled;
+#if defined(CONFIG_DISPLAY_SUNIV_INTERNAL_FB)
+	/* A write happened while blanked, so blanking_off must show the
+	 * written internal buffer rather than the last presented one. */
+	bool blank_write;
 	uint16_t dirty_x0;
 	uint16_t dirty_y0;
 	uint16_t dirty_x1;
 	uint16_t dirty_y1;
 	bool dirty_valid;
+#endif
 	struct k_mutex lock;
 	struct k_sem vsync_sem;
+#if defined(CONFIG_DISPLAY_SUNIV_INTERNAL_FB)
 	struct k_sem dma_sem;
 	int dma_status;
+#endif
 	bool started;
 	bool blanked;
 	bool debe_fault;
@@ -197,6 +237,37 @@ struct suniv_display_data {
 	uint32_t dma_copy_count;
 	uint32_t dma_fallback_count;
 	uint32_t underrun_count;
+#if defined(CONFIG_DISPLAY_SUNIV_TIMING_STATS)
+	uint32_t clean_cycles;
+	uint32_t clean_count;
+	uint32_t vsync_wait_cycles;
+	uint32_t vsync_wait_count;
+	uint32_t vsync_wait_blocked_cycles;
+	uint32_t vsync_wait_blocked_count;
+	uint32_t submit_cycles;
+	uint32_t debe_load_cycles;
+#endif
+	uint32_t submit_count;
+	uint32_t load_check_vsync;
+#if defined(CONFIG_DISPLAY_SUNIV_TIMING_STATS)
+	uint32_t lap_count;
+#if defined(CONFIG_DISPLAY_SUNIV_SWAP_STATS)
+	uint32_t address_switch_count;
+	uint32_t overwritten_count;
+	uint32_t first_vsync_cycle;
+	uint32_t last_vsync_cycle;
+	uint32_t active_cycles;
+	uint32_t excluded_cycles;
+	uint32_t gap_count;
+	uint32_t last_submit_cycle;
+	bool submit_since_vsync;
+	bool have_last_submit;
+#endif
+#endif
+#if defined(CONFIG_DISPLAY_SUNIV_TEST_HOOKS)
+	bool fail_next_load;
+#endif
+	bool load_pending;
 	uint32_t fe_frames;
 	uint32_t fe_conversions;
 	uint32_t fe_errors;
@@ -213,6 +284,38 @@ struct suniv_display_data {
 	struct dma_block_config dma_blocks[SUNIV_DISPLAY_DMA_MAX_ROWS];
 #endif
 };
+
+#if defined(CONFIG_DISPLAY_SUNIV_SWAP_STATS)
+/*
+ * Active-time accounting: sum the interval between consecutive submissions
+ * while it stays below the frame-gap threshold.  Longer pauses are scene
+ * setup or inter-scene gaps and are excluded from the effective time.
+ */
+#define SUNIV_SWAP_GAP_CYCLES (CONFIG_SYS_CLOCK_HW_CYCLES_PER_SEC / 20U) /* 50 ms */
+
+static inline void suniv_swap_stats_note_submit(struct suniv_display_data *data)
+{
+	uint32_t now = k_cycle_get_32();
+
+	if (data->have_last_submit) {
+		uint32_t delta = now - data->last_submit_cycle;
+
+		if (delta < SUNIV_SWAP_GAP_CYCLES) {
+			data->active_cycles += delta;
+		} else {
+			data->excluded_cycles += delta;
+			data->gap_count++;
+		}
+	}
+	data->last_submit_cycle = now;
+	data->have_last_submit = true;
+
+	if (data->submit_since_vsync) {
+		data->overwritten_count++;
+	}
+	data->submit_since_vsync = true;
+}
+#endif
 
 static inline uint32_t suniv_debe_read(const struct device *dev, uint32_t off)
 {
@@ -264,7 +367,6 @@ static uint32_t suniv_debe_mode_start_value(const struct device *dev)
 	if (data->plane_enabled[3]) {
 		mode |= DEBE_MODE_LAYER3_EN;
 	}
-
 	return mode;
 }
 
@@ -566,6 +668,21 @@ static void suniv_debe_program_address(const struct device *dev,
 			 DEBE_REG_LOAD_MANUAL | DEBE_REG_LOAD_START);
 }
 
+/*
+ * Program a new address without blocking.  DEBE latches the registers at a
+ * frame boundary; the pending load is checked from the VSYNC handler.
+ */
+static void suniv_debe_program_address_async(const struct device *dev,
+					     const void *fb)
+{
+#if defined(CONFIG_DISPLAY_SUNIV_AUTO_LOAD)
+	suniv_debe_write(dev, DEBE_REG_CTRL, 0U);
+	suniv_debe_set_layer_address(dev, 0U, fb);
+#else
+	suniv_debe_program_address(dev, fb);
+#endif
+}
+
 static int suniv_debe_wait_load(const struct device *dev, uint32_t timeout_ms)
 {
 	for (uint32_t elapsed = 0U; elapsed < timeout_ms; elapsed++) {
@@ -579,39 +696,84 @@ static int suniv_debe_wait_load(const struct device *dev, uint32_t timeout_ms)
 	return -ETIMEDOUT;
 }
 
+#if defined(CONFIG_DISPLAY_SUNIV_INTERNAL_FB)
 static int suniv_debe_set_address(const struct device *dev, const void *fb,
 				  bool wait)
 {
+	struct suniv_display_data *data = dev->data;
+	int ret = 0;
+
 	suniv_debe_program_address(dev, fb);
-	if (!wait) {
-		return 0;
+	if (wait) {
+#if defined(CONFIG_DISPLAY_SUNIV_TIMING_STATS)
+		uint32_t load_t0 = k_cycle_get_32();
+#endif
+		uint32_t timeout = DEBE_LOAD_TIMEOUT_MS;
+
+#if defined(CONFIG_DISPLAY_SUNIV_TEST_HOOKS)
+		if (data->fail_next_load) {
+			data->fail_next_load = false;
+			timeout = 0U;
+		}
+#endif
+		ret = suniv_debe_wait_load(dev, timeout);
+#if defined(CONFIG_DISPLAY_SUNIV_TIMING_STATS)
+		data->debe_load_cycles += k_cycle_get_32() - load_t0;
+#endif
+	}
+	if (ret == 0) {
+		data->last_presented = fb;
+		data->last_present_vsync = data->vsync_count;
 	}
 
-	return suniv_debe_wait_load(dev, DEBE_LOAD_TIMEOUT_MS);
+	return ret;
 }
+#endif /* CONFIG_DISPLAY_SUNIV_INTERNAL_FB */
 
 /*
  * A timed-out manual load may still be pending in the DEBE.  Stop/reset the
- * output channel, program the old front address again and re-enable it.  Only
- * after this load is acknowledged may the caller reuse the back buffer.
+ * output channel, program the last presented buffer again and re-enable it.
+ * Only after this load is acknowledged may the caller reuse the buffer.
+ * Without an internal framebuffer there is nothing to fall back to until a
+ * producer has presented at least one frame.
  */
-static int suniv_debe_recover_front(const struct device *dev)
+static int suniv_debe_recover_presented(const struct device *dev)
 {
 	struct suniv_display_data *data = dev->data;
+	void *fb;
+	int ret;
+
+	if (data->last_presented != NULL) {
+		fb = (void *)data->last_presented;
+	} else {
+#if defined(CONFIG_DISPLAY_SUNIV_INTERNAL_FB)
+		fb = data->fb[data->front];
+#else
+		return -ENODEV;
+#endif
+	}
 
 	suniv_debe_write(dev, DEBE_MODE, 0U);
-	suniv_debe_program_address(dev, data->fb[data->front]);
+	suniv_debe_program_address(dev, fb);
 	suniv_debe_write(dev, DEBE_MODE, suniv_debe_mode_start_value(dev));
 
-	return suniv_debe_wait_load(dev, DEBE_RECOVERY_TIMEOUT_MS);
+	ret = suniv_debe_wait_load(dev, DEBE_RECOVERY_TIMEOUT_MS);
+
+	if (ret == 0) {
+		data->last_presented = fb;
+		data->last_present_vsync = data->vsync_count;
+		data->layer_enabled = true;
+	}
+
+	return ret;
 }
 
 /*
  * Leave the frontend path and restore the configured 1:1 SDRAM scanout.
  * The layer address register is deliberately left alone: it still holds the
  * frame that was scanned before the frontend took over, and every caller
- * (display_write/clear/present) programs a new address right after this, so
- * the manual load that follows publishes the restored attributes together
+ * (display_write/clear/present_fb) programs a new address right after this,
+ * so the manual load that follows publishes the restored attributes together
  * with the new buffer.  This is the reverse of the switch performed in
  * suniv_display_present_rect().
  */
@@ -645,6 +807,12 @@ static void suniv_display_fe_leave_locked(const struct device *dev)
 #endif
 }
 
+/* Stop the frontend before LAYER0 is reprogrammed. */
+static void suniv_display_fe_leave_layer0_locked(const struct device *dev)
+{
+	suniv_display_fe_leave_locked(dev);
+}
+
 static void suniv_display_fail_safe(const struct device *dev)
 {
 	struct suniv_display_data *data = dev->data;
@@ -653,6 +821,7 @@ static void suniv_display_fail_safe(const struct device *dev)
 	suniv_display_fe_leave_locked(dev);
 	data->debe_fault = true;
 	data->blanked = true;
+	data->layer_enabled = false;
 	suniv_debe_write(dev, DEBE_MODE, 0U);
 	suniv_tcon_write(dev, TCON_GCTL, 0U);
 	suniv_tcon_write(dev, TCON0_IO_TRI, 0xffffffffU);
@@ -674,10 +843,40 @@ static void suniv_display_isr(const void *arg)
 		suniv_tcon_write(dev, TCON_GINT0,
 				 int0 & ~TCON_GINT0_VBLANK_PEND);
 		data->vsync_count++;
+#if defined(CONFIG_DISPLAY_SUNIV_SWAP_STATS)
+		{
+			uint32_t now = k_cycle_get_32();
+
+			if (data->vsync_count == 1U) {
+				data->first_vsync_cycle = now;
+			}
+			data->last_vsync_cycle = now;
+			if (data->submit_since_vsync) {
+				data->address_switch_count++;
+				data->submit_since_vsync = false;
+			}
+		}
+#endif
+		/*
+		 * Check the load one full frame after the latch boundary.  Reading
+		 * LOAD_START inside the first VSYNC races with the latch update.
+		 */
+		if (data->load_pending &&
+		    (int32_t)(data->vsync_count - data->load_check_vsync) >= 0) {
+			data->load_pending = false;
+#if !defined(CONFIG_DISPLAY_SUNIV_AUTO_LOAD)
+			if ((suniv_debe_read(dev, DEBE_REG_CTRL) &
+			     DEBE_REG_LOAD_START) != 0U) {
+				data->debe_load_timeouts++;
+				data->frame_drops++;
+			}
+#endif
+		}
 		k_sem_give(&data->vsync_sem);
 	}
 }
 
+#if defined(CONFIG_DISPLAY_SUNIV_INTERNAL_FB)
 static void suniv_dma_callback(const struct device *dma_dev, void *user_data,
 			       uint32_t channel, int status)
 {
@@ -748,8 +947,7 @@ static int suniv_display_dma_copy(const struct device *dev, void *dst,
  * Copy a rectangle between buffers whose rows have different pitches.  The
  * suniv DMA controller only moves linear runs, so every row becomes one block
  * of a software block list; the DMA driver walks the chain from the
- * completion interrupt.  Double buffering copies the off-screen back buffer;
- * single-buffer mode copies the scanned frame directly.
+ * completion interrupt.  display_write() always copies into fb0.
  */
 static int suniv_display_dma_copy_rows(const struct device *dev, void *dst,
 				       size_t dst_stride, const void *src,
@@ -836,39 +1034,11 @@ static int suniv_display_dma_copy_rows(const struct device *dev, void *dst,
 	return 0;
 }
 #endif /* CONFIG_DISPLAY_SUNIV_DMA_ROW_COPY */
+#endif /* CONFIG_DISPLAY_SUNIV_INTERNAL_FB */
 
-#if defined(CONFIG_DISPLAY_SUNIV_DOUBLE_BUFFER) && defined(CONFIG_DISPLAY_SUNIV_DIRTY_SYNC)
-static void suniv_display_sync_dirty(const struct device *dev);
-#endif
+#if defined(CONFIG_DISPLAY_SUNIV_INTERNAL_FB)
 
-/*
- * Refresh the back buffer from the front buffer after a swap.  With dirty
- * synchronization only the pixels written in the last frame differ, so only
- * those are copied; otherwise the whole frame is copied.  Single-buffer mode
- * has no second buffer, so there is nothing to refresh.
- */
-static void suniv_display_sync_back(const struct device *dev)
-{
-#if !defined(CONFIG_DISPLAY_SUNIV_DOUBLE_BUFFER)
-	ARG_UNUSED(dev);
-#elif defined(CONFIG_DISPLAY_SUNIV_DIRTY_SYNC)
-	suniv_display_sync_dirty(dev);
-#else
-	const struct suniv_display_config *cfg = dev->config;
-	struct suniv_display_data *data = dev->data;
-	size_t bytes = (size_t)cfg->width * cfg->height * cfg->bytes_per_pixel;
-	int ret;
-
-	ret = suniv_display_dma_copy(dev, data->fb[data->back], data->fb[data->front], bytes);
-	if (ret != 0) {
-		data->dma_fallback_count++;
-		memcpy(data->fb[data->back], data->fb[data->front], bytes);
-		sys_cache_data_flush_range(data->fb[data->back], bytes);
-	}
-#endif
-}
-
-#if SUNIV_DISPLAY_DIRTY_FLUSH
+#if SUNIV_DISPLAY_DIRTY_TRACK
 /* Track the union of the areas written since the last commit. */
 static void suniv_display_dirty_add(struct suniv_display_data *data,
 				    uint16_t x, uint16_t y, uint16_t width,
@@ -891,7 +1061,9 @@ static void suniv_display_dirty_add(struct suniv_display_data *data,
 	data->dirty_x1 = MAX(data->dirty_x1, x1);
 	data->dirty_y1 = MAX(data->dirty_y1, y1);
 }
+#endif /* SUNIV_DISPLAY_DIRTY_TRACK */
 
+#if SUNIV_DISPLAY_DIRTY_FLUSH
 static void suniv_display_flush_dirty(const struct device *dev)
 {
 	const struct suniv_display_config *cfg = dev->config;
@@ -925,10 +1097,11 @@ static void suniv_display_flush_dirty(const struct device *dev)
 }
 #endif /* SUNIV_DISPLAY_DIRTY_FLUSH */
 
-#if defined(CONFIG_DISPLAY_SUNIV_DOUBLE_BUFFER) && defined(CONFIG_DISPLAY_SUNIV_DIRTY_SYNC)
+#if defined(CONFIG_DISPLAY_SUNIV_DOUBLE_BUFFER)
 /*
- * Copy only the pixels changed in this frame from the new front buffer to the
- * back buffer.  The untouched area is already identical in both buffers.
+ * Copy only the pixels changed in the frame that was just committed from the
+ * new front buffer to the new back buffer.  The untouched area is already
+ * identical in both buffers.
  */
 static void suniv_display_sync_dirty(const struct device *dev)
 {
@@ -989,14 +1162,25 @@ static void suniv_display_sync_dirty(const struct device *dev)
 	} else {
 		for (uint16_t row = 0U; row < height; row++) {
 			sys_cache_data_flush_range(
-				dst + (size_t)row * cfg->width * cfg->bytes_per_pixel,
+				dst + (size_t)row * cfg->width *
+					      cfg->bytes_per_pixel,
 				row_bytes);
 		}
 	}
 }
-#endif /* CONFIG_DISPLAY_SUNIV_DOUBLE_BUFFER && CONFIG_DISPLAY_SUNIV_DIRTY_SYNC */
 
-/* Make the pixels written into the back buffer visible to the DEBE. */
+#endif /* CONFIG_DISPLAY_SUNIV_DOUBLE_BUFFER */
+
+static void suniv_display_sync_back(const struct device *dev)
+{
+#if defined(CONFIG_DISPLAY_SUNIV_DOUBLE_BUFFER)
+	suniv_display_sync_dirty(dev);
+#else
+	ARG_UNUSED(dev);
+#endif
+}
+
+/* Make the pixels just written into the back buffer visible to the DEBE. */
 static void suniv_display_flush_written(const struct device *dev)
 {
 #if SUNIV_DISPLAY_DIRTY_FLUSH
@@ -1041,13 +1225,17 @@ static int suniv_display_write(const struct device *dev, const uint16_t x,
 	}
 
 	k_mutex_lock(&data->lock, K_FOREVER);
-	suniv_display_fe_leave_locked(dev);
+	suniv_display_fe_leave_layer0_locked(dev);
 	dst_base = data->fb[data->back] +
 		   ((size_t)y * cfg->width + x) * cfg->bytes_per_pixel;
 	row_bytes = (size_t)desc->width * cfg->bytes_per_pixel;
 
-	if (x == 0U && desc->width == cfg->width &&
-	    desc->pitch == cfg->width && desc->height > 0U) {
+	if (src == dst_base && desc->pitch == cfg->width) {
+		/* Direct rendering through display_get_framebuffer(): the
+		 * pixels are already in the back buffer; only the dirty
+		 * bookkeeping, cache clean and commit remain. */
+	} else if (x == 0U && desc->width == cfg->width &&
+		   desc->pitch == cfg->width && desc->height > 0U) {
 		size_t bytes = row_bytes * desc->height;
 
 		ret = suniv_display_dma_copy(dev, dst_base, src, bytes);
@@ -1061,11 +1249,11 @@ static int suniv_display_write(const struct device *dev, const uint16_t x,
 		bool copied = false;
 
 #if defined(CONFIG_DISPLAY_SUNIV_DMA_ROW_COPY)
-		/* Off-screen (double buffer) the DMA copy stays invisible until
-		 * the swap.  In single-buffer mode it lands in the scanned frame
-		 * while it is transferring, but it is still faster than the
-		 * per-row CPU copy; the user chose that trade-off together with
-		 * single-buffer tearing. */
+		/* With a single internal framebuffer the copy lands in the
+		 * scanned frame, so the panel can show a partially updated
+		 * frame while the DMA runs; with double buffering it lands
+		 * in the back buffer and stays invisible until the swap.
+		 * The transfer is still faster than the per-row CPU copy. */
 		if (bytes >= 4096U) {
 			ret = suniv_display_dma_copy_rows(
 				dev, dst_base,
@@ -1094,7 +1282,7 @@ static int suniv_display_write(const struct device *dev, const uint16_t x,
 		}
 	}
 
-#if SUNIV_DISPLAY_DIRTY_FLUSH
+#if SUNIV_DISPLAY_DIRTY_TRACK
 	if (ret == 0) {
 		suniv_display_dirty_add(data, x, y, desc->width, desc->height);
 	}
@@ -1106,8 +1294,9 @@ static int suniv_display_write(const struct device *dev, const uint16_t x,
 
 	suniv_display_flush_written(dev);
 	if (data->blanked) {
-		/* Framebuffer content is retained off-screen; blanking_off()
-		 * will make this buffer the scanned frame. */
+		/* Framebuffer content is retained while blanked; blanking_off()
+		 * will make fb0 the scanned frame. */
+		data->blank_write = true;
 		data->frame_count++;
 		goto out;
 	}
@@ -1117,14 +1306,17 @@ static int suniv_display_write(const struct device *dev, const uint16_t x,
 	}
 
 #if defined(CONFIG_DISPLAY_SUNIV_DOUBLE_BUFFER)
+	/* Wait for the next frame boundary, hand scanout to the completed
+	 * back buffer, then refresh the changed region in the new back
+	 * buffer so the next partial update starts from this frame. */
 	k_sem_reset(&data->vsync_sem);
 	if (k_sem_take(&data->vsync_sem,
 		       K_MSEC(CONFIG_DISPLAY_SUNIV_VSYNC_TIMEOUT_MS)) != 0) {
 		data->vsync_timeouts++;
 		data->frame_drops++;
 		LOG_WRN("VSYNC timeout; frame dropped, indices retained");
-		/* Discard the failed back buffer so the next partial
-		 * update starts from the frame still being scanned. */
+		/* Discard the failed back buffer so the next partial update
+		 * starts from the frame still being scanned. */
 		suniv_display_sync_back(dev);
 		data->dirty_valid = false;
 		ret = -ETIMEDOUT;
@@ -1136,7 +1328,7 @@ static int suniv_display_write(const struct device *dev, const uint16_t x,
 		data->debe_load_timeouts++;
 		data->frame_drops++;
 		LOG_WRN("DEBE load timeout; frame not committed");
-		if (suniv_debe_recover_front(dev) != 0) {
+		if (suniv_debe_recover_presented(dev) != 0) {
 			LOG_ERR("DEBE recovery failed; display stopped");
 			suniv_display_fail_safe(dev);
 		}
@@ -1147,30 +1339,34 @@ static int suniv_display_write(const struct device *dev, const uint16_t x,
 	}
 
 	data->front = data->back;
-	data->back = 1U - data->back;
+	data->back = (data->back + 1U) % SUNIV_DISPLAY_NUM_FB;
+	data->last_presented = data->fb[data->front];
+	data->last_present_vsync = data->vsync_count;
 	data->frame_count++;
 	data->swap_count++;
-	/* Only the dirty pixels differ between the old and new front. */
+	/* Only the dirty pixels differ between the old and the new front. */
 	suniv_display_sync_back(dev);
 	data->dirty_valid = false;
 #else
-	/* Single buffer: DEBE already scans the buffer that was just written.
-	 * Program the address anyway so scanout returns to the internal
-	 * framebuffer after an external present(), then let the DEBE pick up
-	 * the new pixels on its next pass.  No VSYNC wait, so a write may land
-	 * while the frame is being scanned (tearing). */
+	/* Single internal buffer: DEBE already scans the buffer that was just
+	 * written.  Program the address anyway so scanout returns to the
+	 * internal framebuffer after an external present(), then let the DEBE
+	 * pick up the new pixels on its next pass.  No VSYNC wait, so a write
+	 * may land while the frame is being scanned (tearing). */
 	ret = suniv_debe_set_address(dev, data->fb[data->back], true);
 	if (ret != 0) {
 		data->debe_load_timeouts++;
 		data->frame_drops++;
 		LOG_WRN("DEBE load timeout; frame not committed");
-		if (suniv_debe_recover_front(dev) != 0) {
+		if (suniv_debe_recover_presented(dev) != 0) {
 			LOG_ERR("DEBE recovery failed; display stopped");
 			suniv_display_fail_safe(dev);
 		}
 		ret = -ETIMEDOUT;
 		goto out;
 	}
+	data->last_presented = data->fb[data->back];
+	data->last_present_vsync = data->vsync_count;
 	data->frame_count++;
 	data->dirty_valid = false;
 #endif
@@ -1202,8 +1398,11 @@ static int suniv_display_read(const struct device *dev, const uint16_t x,
 		return -EINVAL;
 	}
 
-	const uint8_t *fb = data->blanked ? data->fb[data->back] :
-					     data->fb[data->front];
+	/* Double buffering: read the last committed frame.  Writes still
+	 * pending in the back buffer are not visible until the commit. */
+	const uint8_t *fb = data->blanked ?
+				    data->fb[data->back] :
+				    data->fb[data->front];
 
 	for (uint16_t row = 0U; row < desc->height; row++) {
 		memcpy(dst + (size_t)row * desc->pitch * cfg->bytes_per_pixel,
@@ -1225,18 +1424,20 @@ static int suniv_display_clear(const struct device *dev)
 	}
 
 	k_mutex_lock(&data->lock, K_FOREVER);
-	suniv_display_fe_leave_locked(dev);
+	suniv_display_fe_leave_layer0_locked(dev);
 	memset(data->fb[data->back], 0,
 	       (size_t)cfg->width * cfg->height * cfg->bytes_per_pixel);
 	sys_cache_data_flush_range(data->fb[data->back],
 				   (size_t)cfg->width * cfg->height *
 					   cfg->bytes_per_pixel);
-#if SUNIV_DISPLAY_DIRTY_FLUSH
-	/* The whole frame changed: refresh the back buffer fully as well. */
+#if SUNIV_DISPLAY_DIRTY_TRACK
+	/* The whole frame changed; keep the full area marked for the next
+	 * cache clean or back-buffer sync. */
 	suniv_display_dirty_add(data, 0U, 0U, cfg->width, cfg->height);
 #endif
 
 	if (data->blanked) {
+		data->blank_write = true;
 		data->frame_count++;
 		goto out;
 	}
@@ -1263,7 +1464,7 @@ static int suniv_display_clear(const struct device *dev)
 		data->debe_load_timeouts++;
 		data->frame_drops++;
 		LOG_WRN("DEBE load timeout during clear; clear not committed");
-		if (suniv_debe_recover_front(dev) != 0) {
+		if (suniv_debe_recover_presented(dev) != 0) {
 			LOG_ERR("DEBE recovery failed; display stopped");
 			suniv_display_fail_safe(dev);
 		}
@@ -1274,7 +1475,9 @@ static int suniv_display_clear(const struct device *dev)
 	}
 
 	data->front = data->back;
-	data->back = 1U - data->back;
+	data->back = (data->back + 1U) % SUNIV_DISPLAY_NUM_FB;
+	data->last_presented = data->fb[data->front];
+	data->last_present_vsync = data->vsync_count;
 	data->frame_count++;
 	data->swap_count++;
 	suniv_display_sync_back(dev);
@@ -1285,13 +1488,15 @@ static int suniv_display_clear(const struct device *dev)
 		data->debe_load_timeouts++;
 		data->frame_drops++;
 		LOG_WRN("DEBE load timeout during clear; clear not committed");
-		if (suniv_debe_recover_front(dev) != 0) {
+		if (suniv_debe_recover_presented(dev) != 0) {
 			LOG_ERR("DEBE recovery failed; display stopped");
 			suniv_display_fail_safe(dev);
 		}
 		ret = -ETIMEDOUT;
 		goto out;
 	}
+	data->last_presented = data->fb[data->back];
+	data->last_present_vsync = data->vsync_count;
 	data->frame_count++;
 	data->dirty_valid = false;
 #endif
@@ -1307,30 +1512,85 @@ static void *suniv_display_get_framebuffer(const struct device *dev)
 	return data->fb[data->back];
 }
 
-/*
- * Zero-copy scanout of a producer-owned buffer (for example a CSI capture
- * buffer).  The swap uses the same VSYNC handshake and manual DEBE load as
- * display_write(), but it does not touch the internal framebuffers.  Once
- * this function returns, DEBE is scanning fb, so the caller must not write
- * that buffer again until a later present has moved scanout to another one.
- */
-int suniv_display_present(const struct device *dev, const void *fb)
+#else /* CONFIG_DISPLAY_SUNIV_INTERNAL_FB */
+
+static int suniv_display_write(const struct device *dev, const uint16_t x,
+			       const uint16_t y,
+			       const struct display_buffer_descriptor *desc,
+			       const void *buf)
 {
-	const struct suniv_display_config *cfg = dev->config;
+	ARG_UNUSED(dev);
+	ARG_UNUSED(x);
+	ARG_UNUSED(y);
+	ARG_UNUSED(desc);
+	ARG_UNUSED(buf);
+
+	return -ENOTSUP;
+}
+
+static int suniv_display_read(const struct device *dev, const uint16_t x,
+			      const uint16_t y,
+			      const struct display_buffer_descriptor *desc,
+			      void *buf)
+{
+	ARG_UNUSED(dev);
+	ARG_UNUSED(x);
+	ARG_UNUSED(y);
+	ARG_UNUSED(desc);
+	ARG_UNUSED(buf);
+
+	return -ENOTSUP;
+}
+
+static int suniv_display_clear(const struct device *dev)
+{
+	ARG_UNUSED(dev);
+
+	return -ENOTSUP;
+}
+
+static void *suniv_display_get_framebuffer(const struct device *dev)
+{
+	ARG_UNUSED(dev);
+
+	return NULL;
+}
+
+#endif /* CONFIG_DISPLAY_SUNIV_INTERNAL_FB */
+
+static void suniv_display_clean_rect(const struct device *dev, uint8_t *fb,
+				     const struct suniv_display_rect *dirty);
+
+/*
+ * Clean the requested region (or the whole frame) and hand the buffer to
+ * the DEBE without waiting.  The producer applies the fence through
+ * suniv_display_wait_presented() before reusing the buffer.
+ */
+static int suniv_display_present_common(const struct device *dev, const void *fb,
+					const struct suniv_display_rect *dirty)
+{
+	const struct suniv_display_config *cfg;
 	struct suniv_display_data *data;
+#if defined(CONFIG_DISPLAY_SUNIV_TIMING_STATS)
+	uint32_t submit_t0;
+#endif
 	int ret = 0;
 
 	if (dev == NULL || fb == NULL) {
 		return -EINVAL;
 	}
-
+	cfg = dev->config;
 	data = dev->data;
-	if (!data->started) {
-		return -EAGAIN;
+
+	if (dirty != NULL &&
+	    (dirty->w == 0U || dirty->h == 0U ||
+	     (uint32_t)dirty->x + dirty->w > cfg->width ||
+	     (uint32_t)dirty->y + dirty->h > cfg->height)) {
+		return -EINVAL;
 	}
 
 	k_mutex_lock(&data->lock, K_FOREVER);
-	suniv_display_fe_leave_locked(dev);
+	suniv_display_fe_leave_layer0_locked(dev);
 	if (data->blanked) {
 		ret = -EAGAIN;
 		goto out;
@@ -1340,42 +1600,261 @@ int suniv_display_present(const struct device *dev, const void *fb)
 		goto out;
 	}
 
-	k_sem_reset(&data->vsync_sem);
-	if (k_sem_take(&data->vsync_sem,
-		       K_MSEC(CONFIG_DISPLAY_SUNIV_VSYNC_TIMEOUT_MS)) != 0) {
-		data->vsync_timeouts++;
-		data->frame_drops++;
-		ret = -ETIMEDOUT;
-		goto out;
+	suniv_display_clean_rect(dev, (uint8_t *)fb, dirty);
+
+#if defined(CONFIG_DISPLAY_SUNIV_TIMING_STATS)
+	submit_t0 = k_cycle_get_32();
+#endif
+	suniv_debe_program_address_async(dev, fb);
+#if defined(CONFIG_DISPLAY_SUNIV_TIMING_STATS)
+	data->submit_cycles += k_cycle_get_32() - submit_t0;
+#endif
+	/* A black unblank leaves LAYER0 disabled; the first frame turns it
+	 * on now that the layer address register is valid. */
+	if (!data->layer_enabled) {
+		suniv_debe_write(dev, DEBE_MODE,
+				 suniv_debe_mode_start_value(dev));
+		data->layer_enabled = true;
 	}
 
-	/* DEBE reads the external frame through the memory bus, so a buffer
-	 * written by the CPU must be cleaned from the data cache first.  This
-	 * is a plain clean: producers that wrote DRAM directly (for example
-	 * the CSI) are unaffected. */
-	sys_cache_data_flush_range((void *)fb,
-				   (size_t)cfg->width * cfg->height *
-					   cfg->bytes_per_pixel);
-
-	ret = suniv_debe_set_address(dev, fb, true);
-	if (ret != 0) {
-		data->debe_load_timeouts++;
-		data->frame_drops++;
-		LOG_WRN("DEBE load timeout; external frame not committed");
-		if (suniv_debe_recover_front(dev) != 0) {
-			LOG_ERR("DEBE recovery failed; display stopped");
-			suniv_display_fail_safe(dev);
-		}
-		ret = -ETIMEDOUT;
-		goto out;
+	data->last_presented = fb;
+	data->last_present_vsync = data->vsync_count;
+	data->submit_count++;
+	data->load_check_vsync = data->vsync_count + 2U;
+	data->load_pending = true;
+#if defined(CONFIG_DISPLAY_SUNIV_TIMING_STATS)
+	if ((int32_t)(data->submit_count - data->vsync_count) >
+	    (int32_t)data->present_buffers) {
+		data->lap_count++;
+		LOG_WRN_ONCE("DEBE lap: producer outran scanout");
 	}
-
+#endif
+#if defined(CONFIG_DISPLAY_SUNIV_SWAP_STATS)
+	suniv_swap_stats_note_submit(data);
+#endif
 	data->frame_count++;
 	data->swap_count++;
+
 out:
 	k_mutex_unlock(&data->lock);
 	return ret;
 }
+
+int suniv_display_present_fb(const struct device *dev, const void *fb,
+			     const struct suniv_display_rect *dirty)
+{
+	return suniv_display_present_common(dev, fb, dirty);
+}
+
+int suniv_display_set_present_buffers(const struct device *dev, uint8_t count)
+{
+	struct suniv_display_data *data;
+	int ret = 0;
+
+	if (dev == NULL || count < 2U) {
+		return -EINVAL;
+	}
+	data = dev->data;
+
+	k_mutex_lock(&data->lock, K_FOREVER);
+	if (data->swap_count != 0U) {
+		ret = -EBUSY;
+		goto out;
+	}
+	data->present_buffers = count;
+out:
+	k_mutex_unlock(&data->lock);
+	return ret;
+}
+
+const void *suniv_display_last_presented(const struct device *dev)
+{
+	if (dev == NULL) {
+		return NULL;
+	}
+
+	return ((const struct suniv_display_data *)dev->data)->last_presented;
+}
+
+#if defined(CONFIG_DISPLAY_SUNIV_SWAP_STATS)
+const void *suniv_display_get_scan_buffer(const struct device *dev)
+{
+	uint32_t lo;
+	uint32_t hi;
+	uint32_t addr;
+
+	if (dev == NULL) {
+		return NULL;
+	}
+
+	lo = suniv_debe_read(dev, DEBE_LAYER0_ADDR_LO);
+	hi = suniv_debe_read(dev, DEBE_LAYER_ADDR_HI);
+	addr = (lo >> 3) | ((hi & 0xfU) << 29);
+
+	return (const void *)(uintptr_t)addr;
+}
+#endif /* CONFIG_DISPLAY_SUNIV_SWAP_STATS */
+
+#if defined(CONFIG_DISPLAY_SUNIV_TEST_HOOKS)
+void suniv_display_debug_fail_next_load(const struct device *dev)
+{
+	if (dev != NULL) {
+		((struct suniv_display_data *)dev->data)->fail_next_load = true;
+	}
+}
+#endif /* CONFIG_DISPLAY_SUNIV_TEST_HOOKS */
+
+int suniv_display_wait_presented(const struct device *dev)
+{
+	struct suniv_display_data *data;
+	uint32_t start;
+#if defined(CONFIG_DISPLAY_SUNIV_TIMING_STATS)
+	uint32_t t0;
+	bool timed = false;
+	bool blocked = false;
+#endif
+	int ret = 0;
+
+	if (dev == NULL) {
+		return -EINVAL;
+	}
+	data = dev->data;
+
+	k_mutex_lock(&data->lock, K_FOREVER);
+	if (!data->started || data->blanked) {
+		ret = -EAGAIN;
+		goto out;
+	}
+
+#if defined(CONFIG_DISPLAY_SUNIV_TIMING_STATS)
+	t0 = k_cycle_get_32();
+	timed = true;
+#endif
+	start = k_uptime_get_32();
+
+	if (data->present_buffers > 2U) {
+		/* Three or more buffers: keep count-1 frames in flight. */
+		while ((int32_t)(data->submit_count - data->vsync_count) >=
+		       (int32_t)(data->present_buffers - 1U)) {
+			uint32_t elapsed = k_uptime_get_32() - start;
+			uint32_t timeout =
+				CONFIG_DISPLAY_SUNIV_VSYNC_TIMEOUT_MS;
+
+#if defined(CONFIG_DISPLAY_SUNIV_TIMING_STATS)
+			blocked = true;
+#endif
+			if (elapsed >= timeout) {
+				data->vsync_timeouts++;
+				ret = -ETIMEDOUT;
+				goto out;
+			}
+			if (k_sem_take(&data->vsync_sem,
+				       K_MSEC(timeout - elapsed)) != 0) {
+				data->vsync_timeouts++;
+				ret = -ETIMEDOUT;
+				goto out;
+			}
+		}
+	} else {
+		/* Two buffers: wait until one VSYNC passed since the last
+		 * present, exactly like the original two-buffer fence. */
+		if (data->vsync_count == data->last_present_vsync) {
+#if defined(CONFIG_DISPLAY_SUNIV_TIMING_STATS)
+			blocked = true;
+#endif
+			while (data->vsync_count ==
+			       data->last_present_vsync) {
+				uint32_t elapsed =
+					k_uptime_get_32() - start;
+				uint32_t timeout =
+					CONFIG_DISPLAY_SUNIV_VSYNC_TIMEOUT_MS;
+
+				if (elapsed >= timeout) {
+					data->vsync_timeouts++;
+					ret = -ETIMEDOUT;
+					goto out;
+				}
+				if (k_sem_take(
+					    &data->vsync_sem,
+					    K_MSEC(timeout - elapsed)) != 0) {
+					data->vsync_timeouts++;
+					ret = -ETIMEDOUT;
+					goto out;
+				}
+			}
+		}
+	}
+
+out:
+#if defined(CONFIG_DISPLAY_SUNIV_TIMING_STATS)
+	if (timed) {
+		uint32_t elapsed = k_cycle_get_32() - t0;
+
+		data->vsync_wait_cycles += elapsed;
+		data->vsync_wait_count++;
+		if (blocked) {
+			data->vsync_wait_blocked_cycles += elapsed;
+			data->vsync_wait_blocked_count++;
+		}
+	}
+#endif
+	k_mutex_unlock(&data->lock);
+	return ret;
+}
+
+/*
+ * Clean the pixels written into the presented framebuffer.  The whole-frame
+ * case is contiguous; partial-width rows need one clean per row because of
+ * the framebuffer pitch.
+ */
+static void suniv_display_clean_rect(const struct device *dev, uint8_t *fb,
+				     const struct suniv_display_rect *dirty)
+{
+	const struct suniv_display_config *cfg = dev->config;
+#if defined(CONFIG_DISPLAY_SUNIV_TIMING_STATS)
+	struct suniv_display_data *data = dev->data;
+	uint32_t t0 = k_cycle_get_32();
+#endif
+	size_t row_bytes;
+	size_t offset;
+	uint16_t x = 0U;
+	uint16_t y = 0U;
+	uint16_t w = cfg->width;
+	uint16_t h = cfg->height;
+
+	if (dirty != NULL) {
+		x = dirty->x;
+		y = dirty->y;
+		w = dirty->w;
+		h = dirty->h;
+	}
+
+	row_bytes = (size_t)w * cfg->bytes_per_pixel;
+	offset = ((size_t)y * cfg->width + x) * cfg->bytes_per_pixel;
+
+	if (x == 0U && w == cfg->width) {
+		sys_cache_data_flush_range(fb + offset, row_bytes * h);
+	} else {
+		for (uint16_t row = 0U; row < h; row++) {
+			sys_cache_data_flush_range(
+				fb + offset + (size_t)row * cfg->width *
+						       cfg->bytes_per_pixel,
+				row_bytes);
+		}
+	}
+
+#if defined(CONFIG_DISPLAY_SUNIV_TIMING_STATS)
+	data->clean_cycles += k_cycle_get_32() - t0;
+	data->clean_count++;
+#endif
+}
+
+
+/*
+ * Fence used by the producer before reusing a submitted buffer.  It blocks
+ * only when no VSYNC has happened since the last commit; in steady double
+ * buffering the producer returns here after the VSYNC already passed.
+ */
 
 /*
  * Scaled presentation through the DE1.0 frontend.
@@ -1428,7 +1907,7 @@ int suniv_display_present_rect(const struct device *dev, const void *fb,
 	    src_w == cfg->width && src_h == cfg->height &&
 	    dst_x == 0U && dst_y == 0U &&
 	    dst_w == cfg->width && dst_h == cfg->height) {
-		return suniv_display_present(dev, fb);
+		return suniv_display_present_fb(dev, fb, NULL);
 	}
 
 #if !defined(CONFIG_DISPLAY_SUNIV_FE)
@@ -1447,6 +1926,10 @@ int suniv_display_present_rect(const struct device *dev, const void *fb,
 	if (data->debe_fault) {
 		ret = -EIO;
 		goto out;
+	}
+	if (data->fe_active) {
+		/* The frontend can feed only one layer at a time. */
+		suniv_display_fe_leave_locked(dev);
 	}
 
 	k_sem_reset(&data->vsync_sem);
@@ -1510,7 +1993,8 @@ int suniv_display_present_rect(const struct device *dev, const void *fb,
 			 suniv_debe_attr0_value(dev, true));
 	suniv_debe_write(dev, DEBE_LAYER0_ATTR1,
 			 DEBE_LAYER0_ATTR1_XRGB8888 |
-				 (cfg->bgr_order ? DEBE_LAYER0_ATTR1_BGR_SWAP : 0U));
+				 (cfg->bgr_order ?
+					  DEBE_LAYER0_ATTR1_BGR_SWAP : 0U));
 	suniv_debe_write(dev, DEBE_LAYER0_SIZE,
 			 ((uint32_t)(dst_h - 1U) << 16) | (dst_w - 1U));
 	suniv_debe_write(dev, DEBE_LAYER0_POS,
@@ -1524,12 +2008,17 @@ int suniv_display_present_rect(const struct device *dev, const void *fb,
 		data->fe_errors++;
 		LOG_WRN("DEBE load timeout; scaled frame not committed");
 		suniv_display_fe_leave_locked(dev);
-		if (suniv_debe_recover_front(dev) != 0) {
+		if (suniv_debe_recover_presented(dev) != 0) {
 			LOG_ERR("DEBE recovery failed; display stopped");
 			suniv_display_fail_safe(dev);
 		}
 		ret = -ETIMEDOUT;
 		goto out;
+	}
+	if (!data->layer_enabled) {
+		suniv_debe_write(dev, DEBE_MODE,
+				 suniv_debe_mode_start_value(dev));
+		data->layer_enabled = true;
 	}
 
 	data->fe_frames++;
@@ -1575,7 +2064,11 @@ static void suniv_display_get_capabilities(const struct device *dev,
 	caps->supported_pixel_formats = cfg->pixel_format;
 	caps->current_pixel_format = cfg->pixel_format;
 	caps->current_orientation = DISPLAY_ORIENTATION_NORMAL;
+#if defined(CONFIG_DISPLAY_SUNIV_DOUBLE_BUFFER)
+	caps->screen_info = SCREEN_INFO_DOUBLE_BUFFER;
+#else
 	caps->screen_info = 0U;
+#endif
 }
 
 static int suniv_display_set_pixel_format(const struct device *dev,
@@ -1608,6 +2101,7 @@ static int suniv_display_blanking_on(const struct device *dev)
 	suniv_tcon_write(dev, TCON0_IO_TRI, 0xffffffffU);
 	suniv_debe_write(dev, DEBE_MODE, 0U);
 	data->blanked = true;
+	data->layer_enabled = false;
 	/* Output was stopped deterministically; a later blanking_off() retries
 	 * scanout from the latest buffer. */
 	data->debe_fault = false;
@@ -1618,6 +2112,7 @@ static int suniv_display_blanking_on(const struct device *dev)
 static int suniv_display_blanking_off(const struct device *dev)
 {
 	struct suniv_display_data *data = dev->data;
+	void *target;
 	int ret;
 
 	k_mutex_lock(&data->lock, K_FOREVER);
@@ -1638,30 +2133,66 @@ static int suniv_display_blanking_off(const struct device *dev)
 			(void)suniv_plane_program_locked(dev, plane);
 		}
 	}
-	suniv_debe_set_address(dev, data->fb[data->back], false);
-	suniv_tcon_write(dev, TCON0_IO_TRI, 0U);
-	suniv_tcon_write(dev, TCON_GCTL, TCON_GCTL_EN);
-	suniv_tcon_vblank_enable(dev);
-	suniv_debe_write(dev, DEBE_MODE, suniv_debe_mode_start_value(dev));
-	ret = suniv_debe_wait_load(dev, DEBE_LOAD_TIMEOUT_MS);
-	if (ret != 0) {
-		data->debe_load_timeouts++;
-		LOG_WRN("DEBE load timeout while unblanking; display kept blanked");
-		suniv_display_fail_safe(dev);
-		k_mutex_unlock(&data->lock);
-		return -ETIMEDOUT;
+	/*
+	 * Restore the last presented frame.  If writes happened while blanked
+	 * and the driver owns an internal framebuffer, show that instead.
+	 * Without one and with nothing presented yet there is no frame to
+	 * restore: unblank black with LAYER0 disabled and let the first
+	 * present enable the layer.
+	 */
+#if defined(CONFIG_DISPLAY_SUNIV_INTERNAL_FB)
+	if (data->blank_write) {
+		target = data->fb[data->back];
+	} else {
+		target = (void *)data->last_presented;
 	}
-
-	data->front = data->back;
-#if defined(CONFIG_DISPLAY_SUNIV_DOUBLE_BUFFER)
-	data->back = 1U - data->back;
-	data->swap_count++;
+#else
+	target = (void *)data->last_presented;
 #endif
+
+	if (target != NULL) {
+		suniv_debe_program_address(dev, target);
+		suniv_tcon_write(dev, TCON0_IO_TRI, 0U);
+		suniv_tcon_write(dev, TCON_GCTL, TCON_GCTL_EN);
+		suniv_tcon_vblank_enable(dev);
+		suniv_debe_write(dev, DEBE_MODE,
+				 suniv_debe_mode_start_value(dev));
+		ret = suniv_debe_wait_load(dev, DEBE_LOAD_TIMEOUT_MS);
+		if (ret != 0) {
+			data->debe_load_timeouts++;
+			LOG_WRN("DEBE load timeout while unblanking; display kept blanked");
+			suniv_display_fail_safe(dev);
+			k_mutex_unlock(&data->lock);
+			return -ETIMEDOUT;
+		}
+#if defined(CONFIG_DISPLAY_SUNIV_INTERNAL_FB)
+		if (data->blank_write) {
+			data->front = data->back;
+#if defined(CONFIG_DISPLAY_SUNIV_DOUBLE_BUFFER)
+			data->back = (data->back + 1U) % SUNIV_DISPLAY_NUM_FB;
+			data->swap_count++;
+#endif
+			suniv_display_sync_back(dev);
+			data->dirty_valid = false;
+		}
+#endif
+		data->last_presented = target;
+		data->last_present_vsync = data->vsync_count;
+		data->layer_enabled = true;
+	} else {
+		suniv_tcon_write(dev, TCON0_IO_TRI, 0U);
+		suniv_tcon_write(dev, TCON_GCTL, TCON_GCTL_EN);
+		suniv_tcon_vblank_enable(dev);
+		suniv_debe_write(dev, DEBE_MODE,
+				 DEBE_MODE_EN | DEBE_MODE_START);
+		data->layer_enabled = false;
+	}
 	data->blanked = false;
 	data->debe_fault = false;
-	/* With double buffering the old front becomes the refresh baseline. */
-	suniv_display_sync_back(dev);
+#if defined(CONFIG_DISPLAY_SUNIV_INTERNAL_FB)
+	data->blank_write = false;
 	data->dirty_valid = false;
+#endif
 	ret = suniv_display_backlight_set(dev, data->brightness);
 	k_mutex_unlock(&data->lock);
 	return ret;
@@ -1683,11 +2214,30 @@ int suniv_display_get_stats(const struct device *dev, struct suniv_display_stats
 	stats->frame_drops = data->frame_drops;
 	stats->dma_copy_count = data->dma_copy_count;
 	stats->dma_fallback_count = data->dma_fallback_count;
+#if defined(CONFIG_DISPLAY_SUNIV_TIMING_STATS)
+	stats->clean_cycles = data->clean_cycles;
+	stats->clean_count = data->clean_count;
+	stats->vsync_wait_cycles = data->vsync_wait_cycles;
+	stats->vsync_wait_count = data->vsync_wait_count;
+	stats->vsync_wait_blocked_cycles = data->vsync_wait_blocked_cycles;
+	stats->vsync_wait_blocked_count = data->vsync_wait_blocked_count;
+	stats->submit_cycles = data->submit_cycles;
+	stats->submit_count = data->submit_count;
+	stats->debe_load_cycles = data->debe_load_cycles;
+	stats->lap_count = data->lap_count;
+#if defined(CONFIG_DISPLAY_SUNIV_SWAP_STATS)
+	stats->address_switch_count = data->address_switch_count;
+	stats->overwritten_count = data->overwritten_count;
+	stats->first_vsync_cycle = data->first_vsync_cycle;
+	stats->last_vsync_cycle = data->last_vsync_cycle;
+	stats->active_cycles = data->active_cycles;
+	stats->excluded_cycles = data->excluded_cycles;
+	stats->gap_count = data->gap_count;
+#endif
+#endif
 	stats->fe_frames = data->fe_frames;
 	stats->fe_conversions = data->fe_conversions;
 	stats->fe_errors = data->fe_errors;
-	stats->front = data->front;
-	stats->back = data->back;
 	stats->brightness = data->brightness;
 	stats->blanked = data->blanked;
 	return 0;
@@ -1868,8 +2418,11 @@ static int suniv_display_init(const struct device *dev)
 
 	k_mutex_init(&data->lock);
 	k_sem_init(&data->vsync_sem, 0, 1);
+#if defined(CONFIG_DISPLAY_SUNIV_INTERNAL_FB)
 	k_sem_init(&data->dma_sem, 0, 1);
+#endif
 	data->brightness = cfg->default_brightness;
+	data->present_buffers = 2U;
 
 	clk_sys = (clock_control_subsys_t)(uintptr_t)cfg->clk_video_pll;
 	ret = clock_control_set_rate(cfg->clock_dev, clk_sys, (clock_control_subsys_rate_t)297000000U);
@@ -1956,23 +2509,26 @@ static int suniv_display_init(const struct device *dev)
 		return ret;
 	}
 
-	memset(data->fb[0], 0,
-	       (size_t)cfg->width * cfg->height * cfg->bytes_per_pixel);
-#if SUNIV_DISPLAY_NUM_FB > 1
-	memset(data->fb[1], 0,
-	       (size_t)cfg->width * cfg->height * cfg->bytes_per_pixel);
-#endif
-	sys_cache_data_flush_range(data->fb[0],
-				   (size_t)cfg->width * cfg->height *
-					   cfg->bytes_per_pixel);
-#if SUNIV_DISPLAY_NUM_FB > 1
-	sys_cache_data_flush_range(data->fb[1],
-				   (size_t)cfg->width * cfg->height *
-					   cfg->bytes_per_pixel);
+#if defined(CONFIG_DISPLAY_SUNIV_INTERNAL_FB)
+	for (uint8_t i = 0U; i < SUNIV_DISPLAY_NUM_FB; i++) {
+		memset(data->fb[i], 0,
+		       (size_t)cfg->width * cfg->height * cfg->bytes_per_pixel);
+		sys_cache_data_flush_range(
+			data->fb[i],
+			(size_t)cfg->width * cfg->height * cfg->bytes_per_pixel);
+	}
+	data->front = 0U;
+	data->back = SUNIV_DISPLAY_NUM_FB > 1U ? 1U : 0U;
 #endif
 
 	suniv_debe_set_mode(dev);
-	suniv_debe_set_address(dev, data->fb[0], false);
+#if defined(CONFIG_DISPLAY_SUNIV_INTERNAL_FB)
+	/* Seed scanout with the internal front frame so blanking_off() has a
+	 * target before the first display_write(). */
+	suniv_debe_set_address(dev, data->fb[data->front], false);
+	data->blank_write = false;
+#endif
+	data->layer_enabled = false;
 	ret = suniv_tcon_set_mode(dev);
 	if (ret != 0) {
 		LOG_ERR("TCON mode setup failed: %d", ret);
@@ -1989,8 +2545,6 @@ static int suniv_display_init(const struct device *dev)
 		    suniv_display_isr, DEVICE_DT_INST_GET(0), 0);
 	irq_enable(DT_INST_IRQN(0));
 
-	data->front = 0U;
-	data->back = SUNIV_DISPLAY_NUM_FB - 1U;
 	data->started = true;
 	data->blanked = true;
 	data->debe_fault = false;
@@ -2009,13 +2563,16 @@ static int suniv_display_init(const struct device *dev)
 
 #define SUNIV_DISPLAY_INIT(inst)						\
 	PINCTRL_DT_INST_DEFINE(inst);						\
-	static uint8_t suniv_fb0_##inst[DT_INST_PROP(inst, width) *		\
-					DT_INST_PROP(inst, height) *		\
-					SUNIV_FB_BPP(inst)] __aligned(32);	\
-	COND_CODE_1(IS_ENABLED(CONFIG_DISPLAY_SUNIV_DOUBLE_BUFFER),		\
-		    (static uint8_t suniv_fb1_##inst[DT_INST_PROP(inst, width) *	\
+	COND_CODE_1(IS_ENABLED(CONFIG_DISPLAY_SUNIV_INTERNAL_FB),		\
+		    (static uint8_t suniv_fb0_##inst[DT_INST_PROP(inst, width) *	\
 						    DT_INST_PROP(inst, height) *	\
-						    SUNIV_FB_BPP(inst)] __aligned(32);), \
+						    SUNIV_FB_BPP(inst)] __aligned(32);	\
+		     COND_CODE_1(IS_ENABLED(CONFIG_DISPLAY_SUNIV_DOUBLE_BUFFER), \
+				 (static uint8_t suniv_fb1_##inst[		\
+					  DT_INST_PROP(inst, width) *		\
+					  DT_INST_PROP(inst, height) *		\
+					  SUNIV_FB_BPP(inst)] __aligned(32);),	\
+				 ())),						\
 		    ())								\
 	static const struct suniv_display_config suniv_display_cfg_##inst = {	\
 		.debe = DT_INST_REG_ADDR_BY_NAME(inst, debe),			\
@@ -2063,9 +2620,12 @@ static int suniv_display_init(const struct device *dev)
 			(DT_INST_DMAS_CELL_BY_NAME(inst, copy, channel)), (0)),	\
 	};									\
 	static struct suniv_display_data suniv_display_data_##inst = {		\
-		.fb = { suniv_fb0_##inst,					\
-			COND_CODE_1(IS_ENABLED(CONFIG_DISPLAY_SUNIV_DOUBLE_BUFFER), \
-				    (suniv_fb1_##inst,), ()) },			\
+		COND_CODE_1(IS_ENABLED(CONFIG_DISPLAY_SUNIV_INTERNAL_FB),	\
+			    (.fb = { suniv_fb0_##inst,				\
+				     COND_CODE_1(				\
+					     IS_ENABLED(CONFIG_DISPLAY_SUNIV_DOUBLE_BUFFER), \
+					     (suniv_fb1_##inst,), ()) },),	\
+			    ())							\
 	};									\
 	DEVICE_DT_INST_DEFINE(inst, suniv_display_init, NULL,			\
 			      &suniv_display_data_##inst,			\
