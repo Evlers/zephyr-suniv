@@ -5,3 +5,11 @@ config SOC_SERIES_SUNIV
 	bool
 	help
 	  Allwinner suniv family (ARM926EJ-S).
+
+config SOC_SUNIV_CLOCK_DEBUG
+	bool "Print CPU PLL bring-up diagnostics"
+	default n
+	help
+	  Print the PLL_CPU register and CPU mux values before and after the
+	  PRE_KERNEL_1 clock bring-up, together with the fallback result.  Used
+	  to validate CPU overclock settings; leave disabled for production.

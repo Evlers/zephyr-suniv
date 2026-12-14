@@ -25,13 +25,26 @@
 
 /*
  * PLL_CPU = 24 MHz * N * K / M, with the register fields holding
- * (N - 1), (K - 1) and (M - 1).  K = M = 2 keeps the VCO in the
- * vendor-recommended range.  The requested frequency is rounded down to
- * a 24 MHz step and clamped to the 5-bit N field (24..768 MHz).
+ * (N - 1), (K - 1) and (M - 1) and P = 1 << P_field.  The vendor code
+ * uses K = M = 1 below 768 MHz, so the VCO runs at the output frequency
+ * (408 MHz default, 720 MHz overclock).  The requested frequency is
+ * rounded down to a 24 MHz step and clamped to the 5-bit N field
+ * (24..768 MHz).
  */
 #define CPU_FREQ_HZ DT_PROP(DT_NODELABEL(cpu0), clock_frequency)
 #define CPU_PLL_N   (CLAMP(CPU_FREQ_HZ / 24000000U, 1U, 32U) - 1U)
-#define CPU_PLL_CFG (PLL_ENABLE | (1U << 4) | (1U << 0) | (CPU_PLL_N << 8))
+#define CPU_PLL_CFG (PLL_ENABLE | (CPU_PLL_N << 8))
+
+/* Safe fallback: 24 MHz * 17 = 408 MHz, the SoC's rated default. */
+#define CPU_PLL_408M_CFG (PLL_ENABLE | (16U << 8))
+
+#if defined(CONFIG_SOC_SUNIV_CLOCK_DEBUG)
+static uint32_t dbg_pll_before;
+static uint32_t dbg_pll_after;
+static uint32_t dbg_mux_before;
+static uint32_t dbg_mux_after;
+static int dbg_path;
+#endif
 
 /* ---- interrupt controller -------------------------------------------- */
 
@@ -217,6 +230,55 @@ static void soc_clock_delay(void)
 	}
 }
 
+static uint32_t soc_cpu_mux_get(void)
+{
+	return (sys_read32(CCU_BASE + CCU_CPU_CLK_SRC) >> 16) & 0x3U;
+}
+
+static void soc_cpu_mux_set(uint32_t mux)
+{
+	uint32_t cfg = sys_read32(CCU_BASE + CCU_CPU_CLK_SRC);
+
+	cfg &= ~(0x3U << 16);
+	cfg |= mux << 16;
+	sys_write32(cfg, CCU_BASE + CCU_CPU_CLK_SRC);
+}
+
+/*
+ * Program PLL_CPU from the 24 MHz oscillator:
+ *   CPU -> OSC24M, disable PLL, write N/K/M/P + enable, wait STABLE,
+ *   CPU -> PLL, verify register and mux.
+ * Writing the dividers while the PLL is enabled does not latch on this SoC.
+ * Returns 0 on success; the caller must fall back if this fails.
+ */
+static int soc_cpu_pll_program(uint32_t cfg)
+{
+	uint32_t reg;
+
+	soc_cpu_mux_set(CPU_CLK_SRC_OSC24M);
+	soc_clock_delay();
+
+	reg = sys_read32(CCU_BASE + CCU_PLL_CPU_CTRL);
+	sys_write32(reg & ~PLL_ENABLE, CCU_BASE + CCU_PLL_CPU_CTRL);
+	soc_clock_delay();
+
+	sys_write32(cfg, CCU_BASE + CCU_PLL_CPU_CTRL);
+	if (soc_wait_pll_stable(CCU_BASE + CCU_PLL_CPU_CTRL) != 0) {
+		return -1;
+	}
+
+	soc_cpu_mux_set(CPU_CLK_SRC_PLL);
+	soc_clock_delay();
+
+	if (!soc_pll_ready(CCU_BASE + CCU_PLL_CPU_CTRL, cfg,
+			   PLL_CPU_CFG_MASK) ||
+	    soc_cpu_mux_get() != CPU_CLK_SRC_PLL) {
+		return -1;
+	}
+
+	return 0;
+}
+
 /*
  * Bring the CCU up to the required clock tree: PLL_PERIPH 600 MHz,
  * AHB 200 MHz, APB 100 MHz and the CPU frequency from the cpu0
@@ -231,8 +293,16 @@ static void soc_clock_delay(void)
 static void soc_clock_init(void)
 {
 	uint32_t cfg;
+	bool periph_ok = false;
 
 	if (soc_clocks_ready()) {
+		/* xfel/bootloader already left the tree at the DT frequency. */
+#if defined(CONFIG_SOC_SUNIV_CLOCK_DEBUG)
+		dbg_pll_before = dbg_pll_after =
+			sys_read32(CCU_BASE + CCU_PLL_CPU_CTRL);
+		dbg_mux_before = dbg_mux_after = soc_cpu_mux_get();
+		dbg_path = 0;
+#endif
 		return;
 	}
 
@@ -264,16 +334,63 @@ static void soc_clock_init(void)
 	if (soc_wait_pll_stable(CCU_BASE + CCU_PLL_PERIPH_CTRL) == 0) {
 		sys_write32(AHB_APB_200_100M, CCU_BASE + CCU_AHB_APB_CFG);
 		soc_clock_delay();
+		periph_ok = true;
 	}
 
-	/* CPU PLL; only switch the core over if it locked. */
-	sys_write32(CPU_PLL_CFG, CCU_BASE + CCU_PLL_CPU_CTRL);
-	if (soc_wait_pll_stable(CCU_BASE + CCU_PLL_CPU_CTRL) == 0) {
-		cfg = sys_read32(CCU_BASE + CCU_CPU_CLK_SRC);
-		cfg &= ~(0x3U << 16);
-		cfg |= CPU_CLK_SRC_PLL << 16;
-		sys_write32(cfg, CCU_BASE + CCU_CPU_CLK_SRC);
+	/*
+	 * If PLL_PERIPH did not lock, AHB is still derived from the CPU clock
+	 * and raising the CPU PLL would take AHB with it.  Stay on the 24 MHz
+	 * oscillator: a slow boot is recoverable, an overclocked AHB is not.
+	 */
+	if (!periph_ok) {
+#if defined(CONFIG_SOC_SUNIV_CLOCK_DEBUG)
+		dbg_pll_after = sys_read32(CCU_BASE + CCU_PLL_CPU_CTRL);
+		dbg_mux_after = soc_cpu_mux_get();
+		dbg_path = 5;
+#endif
+		return;
 	}
+
+#if defined(CONFIG_SOC_SUNIV_CLOCK_DEBUG)
+	dbg_pll_before = sys_read32(CCU_BASE + CCU_PLL_CPU_CTRL);
+	dbg_mux_before = soc_cpu_mux_get();
+#endif
+
+	/*
+	 * CPU PLL.  Switch to OSC24M, disable the PLL, program the new
+	 * dividers, wait for STABLE and switch back.  On any failure fall
+	 * back to 408 MHz, and if even that fails stay on OSC24M instead of
+	 * hanging on a dead PLL.
+	 */
+	if (soc_pll_ready(CCU_BASE + CCU_PLL_CPU_CTRL, CPU_PLL_CFG,
+			  PLL_CPU_CFG_MASK) &&
+	    soc_cpu_mux_get() == CPU_CLK_SRC_PLL) {
+		/* Already at the requested frequency. */
+#if defined(CONFIG_SOC_SUNIV_CLOCK_DEBUG)
+		dbg_path = 1;
+#endif
+	} else if (soc_cpu_pll_program(CPU_PLL_CFG) == 0) {
+		/* Requested frequency locked. */
+#if defined(CONFIG_SOC_SUNIV_CLOCK_DEBUG)
+		dbg_path = 2;
+#endif
+	} else if (soc_cpu_pll_program(CPU_PLL_408M_CFG) == 0) {
+		/* Fallback to the validated 408 MHz. */
+#if defined(CONFIG_SOC_SUNIV_CLOCK_DEBUG)
+		dbg_path = 3;
+#endif
+	} else {
+		/* Keep the core alive on the oscillator. */
+		soc_cpu_mux_set(CPU_CLK_SRC_OSC24M);
+#if defined(CONFIG_SOC_SUNIV_CLOCK_DEBUG)
+		dbg_path = 4;
+#endif
+	}
+
+#if defined(CONFIG_SOC_SUNIV_CLOCK_DEBUG)
+	dbg_pll_after = sys_read32(CCU_BASE + CCU_PLL_CPU_CTRL);
+	dbg_mux_after = soc_cpu_mux_get();
+#endif
 }
 
 /*
@@ -294,6 +411,25 @@ void sys_arch_reboot(int type)
 	for (;;) {
 	}
 }
+
+#if defined(CONFIG_SOC_SUNIV_CLOCK_DEBUG)
+static int soc_clock_debug_init(void)
+{
+	uint32_t reg = dbg_pll_after;
+	uint32_t n = ((reg >> 8) & 0x1fU) + 1U;
+	uint32_t k = ((reg >> 4) & 0x3U) + 1U;
+	uint32_t m = (reg & 0x3U) + 1U;
+	uint32_t p = 1U << ((reg >> 16) & 0x3U);
+
+	printk("soc clk: pll_before=0x%08x mux=%u -> pll=0x%08x mux=%u "
+	       "freq=%u MHz stable=%u path=%d\n",
+	       dbg_pll_before, dbg_mux_before, dbg_pll_after, dbg_mux_after,
+	       (24U * n * k) / (m * p), (reg & PLL_STABLE) != 0U, dbg_path);
+	return 0;
+}
+
+SYS_INIT(soc_clock_debug_init, APPLICATION, 0);
+#endif
 
 static int soc_early_init(void)
 {
