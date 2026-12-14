@@ -375,7 +375,9 @@
 	width = <480>;
 	height = <800>;
 	panel-format = "rgb565";
-	framebuffer-format = "argb8888";
+	/* Match the RGB565 panel bus: a 16-bit framebuffer halves scanout and
+	 * render traffic.  ARGB8888 remains available through an overlay. */
+	framebuffer-format = "rgb565";
 	pixel-clock = <26666666>;
 	hsync-back-porch = <30>;
 	hsync-front-porch = <30>;
