@@ -14,10 +14,13 @@
  *   the coefficient RAM is loaded while COEF_ACCESS_CTRL is set.
  * - EN.BIST_EN (bit 31) resets to 1 and must be 0 when DEFE is used
  *   (manual 5.2.5.1), so the whole register is written as EN only.
- * - HORZPHASE/VERTPHASE (0x110/0x114/0x118 and the CH1 set) are not
- *   described by the F1C200s manual at all and are left at reset value.
- *   TODO(verify): if scaling shows a half-pixel/phase error, compare with
- *   the Linux A10 values (CH0 phase 0x000, chroma phase 0xfc000).
+ * - HORZPHASE/VERTPHASE (0x110/0x114/0x118 and the CH1 set) and the CH1
+ *   size/factor registers (0x200..0x20c) are not described by the F1C200s
+ *   manual at all, but they are present in the DE1.0 register map (see the
+ *   F1C200s BSP headers) and are programmed as in the mainline Linux
+ *   sun4i_frontend driver: phase 0x000 for luma, 0xfc000 for chroma on
+ *   multi-plane YUV inputs.  Single-plane inputs leave the phase registers
+ *   untouched (as before).
  * - The F1C200s horizontal FIR is 32 phases x 4 taps (manual 5.2.2), not
  *   the 8-tap filter used by the A23/A33-class DE.  The 0x480/0x680
  *   "second bank" addresses alias 0x400/0x600 on this SoC (verified on
@@ -27,8 +30,13 @@
  *   which shows up as black lines between coloured pixels.
  *
  * The frontend has no RGB565 input format: INPUT_FMT supports packed
- * ARGB8888 (RGB888, DATA_FMT = 101) and YUV422 (DATA_FMT = 001) only.  The
- * caller converts RGB565 to XRGB8888 first (suniv_fe_convert_rgb565).
+ * ARGB8888 (RGB888, DATA_FMT = 101), interleaved YUV422, planar and
+ * UV-combined YUV420/422/411 and the MB32 tile-based variants (manual
+ * 5.2.5.16).  The caller converts RGB565 to XRGB8888 first
+ * (suniv_fe_convert_rgb565).  Multi-plane YUV inputs use the channel 1
+ * scaler registers (0x200..0x218, absent from the F1C200s user manual but
+ * present in the DE1.0 register map and programmed as in the mainline
+ * Linux sun4i frontend driver).
  *
  * Output always goes to DEBE as packed XRGB8888.  The board-verified
  * Allwinner BSP RGB layer path uses OUTPUT_FMT.DATA_FMT = 001 with
@@ -59,13 +67,19 @@
 #define FE_FRM_REG_RDY		BIT(0)
 #define FE_BYPASS		0x008U
 #define FE_BYPASS_CSC		BIT(1)
-#define FE_BUF_ADDR0		0x020U
-#define FE_TB_OFF0		0x030U
-#define FE_LINESTRD0		0x040U
+#define FE_BUF_ADDR(n)		(0x020U + 4U * (n))
+#define FE_TB_OFF(n)		(0x030U + 4U * (n))
+#define FE_LINESTRD(n)		(0x040U + 4U * (n))
+#define FE_TB_OFF_X1(x1)	((uint32_t)(x1) << 16)
 #define FE_INPUT_FMT		0x04cU
 #define FE_INPUT_BYTE_SEQ	BIT(16)
+#define FE_INPUT_MOD_PLANAR		(0U << 8)
 #define FE_INPUT_MOD_INTERLEAVED	(1U << 8)
+#define FE_INPUT_MOD_UV_COMBINED	(2U << 8)
+#define FE_INPUT_MOD_MB32_PLANAR	(4U << 8)
+#define FE_INPUT_MOD_MB32_UV_COMBINED	(6U << 8)
 #define FE_INPUT_FMT_YUV422		(1U << 4)
+#define FE_INPUT_FMT_YUV420		(2U << 4)
 #define FE_INPUT_FMT_RGB888		(5U << 4)
 /* Pixel sequence (manual 5.2.5.16): 0 = BGRA, 1 = ARGB.  The board-verified
  * Allwinner BSP RGB layer path uses BYTE_SEQ = 1 and PS = 0. */
@@ -73,6 +87,9 @@
 /* Interleaved YUV422 pixel sequence: 1 = V0Y1U0Y0 per the manual, which is
  * the mapping Linux uses for DRM_FORMAT_YUYV (Y0 U0 Y1 V0 in memory). */
 #define FE_INPUT_PS_YUYV		1U
+/* UV-combined pixel sequence: 0 = V1U1V0U0, i.e. U0 V0 U1 V1 in memory
+ * (NV12); 1 = V0 U0 V1 U1 (NV21). */
+#define FE_INPUT_PS_UV			0U
 #define FE_OUTPUT_FMT		0x05cU
 #define FE_OUTPUT_BYTE_SEQ	BIT(8)
 #define FE_OUTPUT_FMT_RGB8888	1U	/* interleaved RGB8888, BSP value */
@@ -82,6 +99,22 @@
 #define FE_OUTSIZE		0x104U
 #define FE_HORZFACT		0x108U
 #define FE_VERTFACT		0x10cU
+/* Channel 1 (chroma) scaler registers.  They are missing from the F1C200s
+ * user manual register list but exist in the DE1.0 map (see the F1C200s
+ * BSP headers) and are programmed as in Linux sun4i_frontend.c. */
+#define FE_CH1_INSIZE		0x200U
+#define FE_CH1_OUTSIZE		0x204U
+#define FE_CH1_HORZFACT		0x208U
+#define FE_CH1_VERTFACT		0x20cU
+#define FE_CH0_HORZPHASE	0x110U
+#define FE_CH0_VERTPHASE0	0x114U
+#define FE_CH0_VERTPHASE1	0x118U
+#define FE_CH1_HORZPHASE	0x210U
+#define FE_CH1_VERTPHASE0	0x214U
+#define FE_CH1_VERTPHASE1	0x218U
+/* Phase values used by the mainline Linux driver for the A10 frontend. */
+#define FE_PHASE_LUMA		0x000U
+#define FE_PHASE_CHROMA		0xfc000U
 #define FE_CH0_HORZCOEF0(n)	(0x400U + 4U * (n))
 #define FE_CH0_VERTCOEF(n)	(0x500U + 4U * (n))
 #define FE_CH1_HORZCOEF0(n)	(0x600U + 4U * (n))
@@ -187,6 +220,10 @@ int suniv_fe_program_frame(uintptr_t base, const struct suniv_fe_frame *frame)
 	uint32_t vert_off = suniv_fe_coef_offset(frame->src_h, frame->dst_h);
 	uint32_t input_fmt;
 	uint32_t frm;
+	bool yuv = true;
+	bool tiled = false;
+	uint32_t planes = 1U;
+	uint32_t chroma_vsub = 2U;
 
 	if (horz_off != loaded_horz_off || vert_off != loaded_vert_off) {
 		suniv_fe_load_coef(base, horz_off, vert_off);
@@ -194,25 +231,97 @@ int suniv_fe_program_frame(uintptr_t base, const struct suniv_fe_frame *frame)
 		loaded_vert_off = vert_off;
 	}
 
-	if (frame->fmt == SUNIV_FE_INPUT_YUYV) {
+	switch (frame->fmt) {
+	case SUNIV_FE_INPUT_YUYV:
 		input_fmt = FE_INPUT_MOD_INTERLEAVED | FE_INPUT_FMT_YUV422 |
 			    FE_INPUT_PS_YUYV;
+		break;
+	case SUNIV_FE_INPUT_NV12:
+		input_fmt = FE_INPUT_MOD_UV_COMBINED | FE_INPUT_FMT_YUV420 |
+			    FE_INPUT_PS_UV;
+		planes = 2U;
+		break;
+	case SUNIV_FE_INPUT_YUV420:
+		input_fmt = FE_INPUT_MOD_PLANAR | FE_INPUT_FMT_YUV420 |
+			    FE_INPUT_PS_UV;
+		planes = 3U;
+		break;
+	case SUNIV_FE_INPUT_NV12_TILED:
+		input_fmt = FE_INPUT_MOD_MB32_UV_COMBINED |
+			    FE_INPUT_FMT_YUV420 | FE_INPUT_PS_UV;
+		planes = 2U;
+		tiled = true;
+		break;
+	case SUNIV_FE_INPUT_NV16_TILED:
+		input_fmt = FE_INPUT_MOD_MB32_UV_COMBINED |
+			    FE_INPUT_FMT_YUV422 | FE_INPUT_PS_UV;
+		planes = 2U;
+		tiled = true;
+		chroma_vsub = 1U;
+		break;
+	default:
+		input_fmt = FE_INPUT_BYTE_SEQ | FE_INPUT_MOD_INTERLEAVED |
+			    FE_INPUT_FMT_RGB888 | FE_INPUT_PS_BGRA;
+		yuv = false;
+		break;
+	}
+
+	if (yuv) {
 		suniv_fe_write(base, FE_BYPASS, 0U);
 		for (uint32_t i = 0U; i < 12U; i++) {
 			suniv_fe_write(base, FE_CSC_COEF(i),
 				       suniv_fe_bt601_yuv2rgb_coef[i]);
 		}
 	} else {
-		input_fmt = FE_INPUT_BYTE_SEQ | FE_INPUT_MOD_INTERLEAVED |
-			    FE_INPUT_FMT_RGB888 | FE_INPUT_PS_BGRA;
 		/* RGB in, RGB out: the CSC engine must be bypassed (manual
 		 * 5.2.5.3: bypass only when input and output are both RGB). */
 		suniv_fe_write(base, FE_BYPASS, FE_BYPASS_CSC);
 	}
 
-	suniv_fe_write(base, FE_BUF_ADDR0, frame->src_addr);
-	suniv_fe_write(base, FE_TB_OFF0, 0U);
-	suniv_fe_write(base, FE_LINESTRD0, frame->src_stride);
+	for (uint32_t i = 0U; i < 3U; i++) {
+		uint32_t addr = 0U;
+		uint32_t stride = 0U;
+		uint32_t tb_off = 0U;
+
+		if (i < planes) {
+			addr = frame->src_addr[i];
+			if (tiled) {
+				/* Linux sun4i_frontend.c: distance from the
+				 * start of the end line of one tile to the
+				 * start of the first line of the tile below,
+				 * for a 32-byte-wide tile grid. */
+				stride = (frame->src_stride[i] - 31U) * 32U;
+				tb_off = FE_TB_OFF_X1((frame->src_w - 1U) & 31U);
+			} else {
+				stride = frame->src_stride[i];
+			}
+		}
+		suniv_fe_write(base, FE_BUF_ADDR(i), addr);
+		suniv_fe_write(base, FE_TB_OFF(i), tb_off);
+		suniv_fe_write(base, FE_LINESTRD(i), stride);
+	}
+
+	if (planes > 1U) {
+		uint16_t chroma_w = (uint16_t)DIV_ROUND_UP(frame->src_w, 2U);
+		uint16_t chroma_h =
+			(uint16_t)DIV_ROUND_UP(frame->src_h, chroma_vsub);
+
+		suniv_fe_write(base, FE_CH1_INSIZE,
+			       suniv_fe_size(chroma_w, chroma_h));
+		suniv_fe_write(base, FE_CH1_OUTSIZE,
+			       suniv_fe_size(frame->dst_w, frame->dst_h));
+		suniv_fe_write(base, FE_CH1_HORZFACT,
+			       suniv_fe_factor(chroma_w, frame->dst_w));
+		suniv_fe_write(base, FE_CH1_VERTFACT,
+			       suniv_fe_factor(chroma_h, frame->dst_h));
+		suniv_fe_write(base, FE_CH0_HORZPHASE, FE_PHASE_LUMA);
+		suniv_fe_write(base, FE_CH0_VERTPHASE0, FE_PHASE_LUMA);
+		suniv_fe_write(base, FE_CH0_VERTPHASE1, FE_PHASE_LUMA);
+		suniv_fe_write(base, FE_CH1_HORZPHASE, FE_PHASE_CHROMA);
+		suniv_fe_write(base, FE_CH1_VERTPHASE0, FE_PHASE_CHROMA);
+		suniv_fe_write(base, FE_CH1_VERTPHASE1, FE_PHASE_CHROMA);
+	}
+
 	suniv_fe_write(base, FE_INPUT_FMT, input_fmt);
 	suniv_fe_write(base, FE_OUTPUT_FMT, FE_OUTPUT_FMT_XRGB8888);
 	suniv_fe_write(base, FE_INSIZE, suniv_fe_size(frame->src_w, frame->src_h));
@@ -259,39 +368,55 @@ int suniv_fe_check(uint32_t api_fmt, uint16_t src_w, uint16_t src_h,
 	    (uint32_t)dst_h > (uint32_t)src_h * FE_SCALE_UP_MAX) {
 		return -EINVAL;
 	}
-	if (api_fmt == SUNIV_DISPLAY_FMT_YUYV) {
+	switch (api_fmt) {
+	case SUNIV_DISPLAY_FMT_YUYV:
 		/* Packed 4:2:2 pairs two pixels per chroma sample. */
 		if ((src_w & 1U) != 0U) {
 			return -EINVAL;
 		}
 		return 0;
-	}
-	if (api_fmt != SUNIV_DISPLAY_FMT_RGB565) {
+	case SUNIV_DISPLAY_FMT_NV12:
+	case SUNIV_DISPLAY_FMT_YUV420:
+		/* 4:2:0 subsamples both directions. */
+		if ((src_w & 1U) != 0U || (src_h & 1U) != 0U) {
+			return -EINVAL;
+		}
+		return 0;
+	case SUNIV_DISPLAY_FMT_RGB565:
+	case SUNIV_DISPLAY_FMT_NV12_TILED:
+	case SUNIV_DISPLAY_FMT_NV16_TILED:
+		return 0;
+	default:
 		return -ENOTSUP;
 	}
-	return 0;
 }
 
-void suniv_fe_convert_rgb565(const void *src, void *dst, uint16_t w, uint16_t h)
+void suniv_fe_convert_rgb565(const void *src, uint32_t src_stride,
+			     void *dst, uint16_t w, uint16_t h)
 {
-	const uint16_t *in = src;
 	uint32_t *out = dst;
-	size_t count = (size_t)w * h;
 
 	/* RGB565 words use the CPU's native byte order, matching the DEBE 1:1
 	 * scanout path.  XRGB8888 is stored as a little-endian 0x00RRGGBB
 	 * word, i.e. B,G,R,0x00 bytes.  A producer that delivers the high
 	 * byte first (for example a big-endian camera stream) must byte-swap
-	 * before calling this function. */
-	for (size_t i = 0U; i < count; i++) {
-		uint32_t pixel = in[i];
-		uint32_t r = (pixel >> 11) & 0x1fU;
-		uint32_t g = (pixel >> 5) & 0x3fU;
-		uint32_t b = pixel & 0x1fU;
+	 * before calling this function.  Byte loads keep an arbitrary pitch
+	 * from causing unaligned halfword accesses. */
+	for (uint32_t y = 0U; y < h; y++) {
+		const uint8_t *row = (const uint8_t *)src + (size_t)y * src_stride;
+		uint32_t *out_row = out + (size_t)y * w;
 
-		r = (r << 3) | (r >> 2);
-		g = (g << 2) | (g >> 4);
-		b = (b << 3) | (b >> 2);
-		out[i] = (r << 16) | (g << 8) | b;
+		for (uint32_t x = 0U; x < w; x++) {
+			uint32_t pixel = (uint32_t)row[2U * x] |
+					 ((uint32_t)row[2U * x + 1U] << 8);
+			uint32_t r = (pixel >> 11) & 0x1fU;
+			uint32_t g = (pixel >> 5) & 0x3fU;
+			uint32_t b = pixel & 0x1fU;
+
+			r = (r << 3) | (r >> 2);
+			g = (g << 2) | (g >> 4);
+			b = (b << 3) | (b >> 2);
+			out_row[x] = (r << 16) | (g << 8) | b;
+		}
 	}
 }

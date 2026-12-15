@@ -23,11 +23,20 @@ enum suniv_fe_input {
 	SUNIV_FE_INPUT_XRGB8888 = 0,
 	/* Packed YUYV, 2 bytes per pixel, 16 bytes per 4 pixels. */
 	SUNIV_FE_INPUT_YUYV = 1,
+	/* Semi-planar YUV420: plane 0 = Y, plane 1 = interleaved U,V. */
+	SUNIV_FE_INPUT_NV12 = 2,
+	/* Planar YUV420: plane 0 = Y, plane 1 = U, plane 2 = V. */
+	SUNIV_FE_INPUT_YUV420 = 3,
+	/* Semi-planar YUV420 in the MB32 32x32/32x64 tile layout. */
+	SUNIV_FE_INPUT_NV12_TILED = 4,
+	/* Semi-planar YUV422 in the MB32 tile layout: luma in 32x32-pixel
+	 * tiles, chroma in 32x32-pixel tiles (measured in luma coordinates). */
+	SUNIV_FE_INPUT_NV16_TILED = 5,
 };
 
 struct suniv_fe_frame {
-	uint32_t src_addr;
-	uint32_t src_stride;	/* bytes between the start of two lines */
+	uint32_t src_addr[3];
+	uint32_t src_stride[3];	/* bytes per line; tiled: aligned pitch */
 	uint16_t src_w;
 	uint16_t src_h;
 	uint16_t dst_w;
@@ -69,7 +78,8 @@ void suniv_fe_stop(uintptr_t base);
  * @brief Validate API dimensions and format against DE1.0 limits.
  *
  * Limits from the F1C200s user manual 5.2.2: input up to 2048x2048, output
- * up to 1280x1280, scaling ratio 1/16x to 32x.  YUYV needs an even width.
+ * up to 1280x1280, scaling ratio 1/16x to 32x.  YUYV needs an even width;
+ * NV12 and YUV420 need even width and height.
  *
  * @retval 0 Valid.
  * @retval -EINVAL Invalid dimensions or scaling ratio.
@@ -92,8 +102,10 @@ static inline size_t suniv_fe_xrgb8888_bytes(uint16_t w, uint16_t h)
  * The DE1.0 frontend has no RGB565 input format (manual 5.2.2 and
  * INPUT_FMT.DATA_FMT), so RGB565 sources are expanded on the CPU.  The
  * source words use the CPU's native byte order, matching the DEBE 1:1
- * scanout path; a big-endian producer must byte-swap first.
+ * scanout path; a big-endian producer must byte-swap first.  @p src_stride
+ * is the source pitch in bytes; the destination is tightly packed.
  */
-void suniv_fe_convert_rgb565(const void *src, void *dst, uint16_t w, uint16_t h);
+void suniv_fe_convert_rgb565(const void *src, uint32_t src_stride,
+			     void *dst, uint16_t w, uint16_t h);
 
 #endif /* ZEPHYR_DRIVERS_DISPLAY_DISPLAY_SUNIV_FE_H_ */

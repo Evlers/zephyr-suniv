@@ -1897,6 +1897,72 @@ static void suniv_display_clean_rect(const struct device *dev, uint8_t *fb,
  * buffering the producer returns here after the VSYNC already passed.
  */
 
+#if defined(CONFIG_DISPLAY_SUNIV_FE)
+/*
+ * Clean the CPU-written portion of one plane from the data cache so the
+ * frontend (which reads through the memory bus) sees the new pixels.
+ * Contiguous rows are cleaned in one call, padded rows one by one.
+ */
+static void suniv_display_flush_plane(const void *addr, uint32_t stride,
+				      uint32_t row_bytes, uint32_t rows)
+{
+	const uint8_t *base = addr;
+
+	if (addr == NULL || row_bytes == 0U || rows == 0U) {
+		return;
+	}
+	if (stride == row_bytes) {
+		sys_cache_data_flush_range((void *)base,
+					   (size_t)row_bytes * rows);
+		return;
+	}
+	for (uint32_t row = 0U; row < rows; row++) {
+		sys_cache_data_flush_range((void *)(base + (size_t)row * stride),
+					   row_bytes);
+	}
+}
+
+/* Validate plane pointers and strides of a scaled source frame. */
+static int suniv_display_check_frame(const struct suniv_display_frame *src)
+{
+	switch (src->fmt) {
+	case SUNIV_DISPLAY_FMT_RGB565:
+	case SUNIV_DISPLAY_FMT_YUYV:
+		if (src->stride[0] < (uint32_t)src->width * 2U) {
+			return -EINVAL;
+		}
+		return 0;
+	case SUNIV_DISPLAY_FMT_NV12:
+		if (src->data[1] == NULL || src->stride[0] < src->width ||
+		    src->stride[1] < src->width) {
+			return -EINVAL;
+		}
+		return 0;
+	case SUNIV_DISPLAY_FMT_YUV420:
+		if (src->data[1] == NULL || src->data[2] == NULL ||
+		    src->stride[0] < src->width ||
+		    src->stride[1] < (uint32_t)src->width / 2U ||
+		    src->stride[2] < (uint32_t)src->width / 2U) {
+			return -EINVAL;
+		}
+		return 0;
+	case SUNIV_DISPLAY_FMT_NV12_TILED:
+	case SUNIV_DISPLAY_FMT_NV16_TILED: {
+		uint32_t pitch = ROUND_UP((uint32_t)src->width, 32U);
+
+		if (src->data[1] == NULL ||
+		    src->stride[0] < pitch || (src->stride[0] % 32U) != 0U ||
+		    src->stride[1] < pitch || (src->stride[1] % 32U) != 0U) {
+			return -EINVAL;
+		}
+		return 0;
+	}
+	default:
+		return -ENOTSUP;
+	}
+}
+#endif /* CONFIG_DISPLAY_SUNIV_FE */
+
 /*
  * Scaled presentation through the DE1.0 frontend.
  *
@@ -1911,8 +1977,7 @@ static void suniv_display_clean_rect(const struct device *dev, uint8_t *fb,
  * cleanly through the manual DEBE load.
  */
 int suniv_display_present_scaled(const struct device *dev, uint8_t layer,
-				 const void *fb, uint32_t fmt,
-				 uint16_t src_w, uint16_t src_h,
+				 const struct suniv_display_frame *src,
 				 uint16_t dst_x, uint16_t dst_y,
 				 uint16_t dst_w, uint16_t dst_h)
 {
@@ -1923,7 +1988,8 @@ int suniv_display_present_scaled(const struct device *dev, uint8_t layer,
 	int ret;
 #endif
 
-	if (dev == NULL || fb == NULL || layer > 3U) {
+	if (dev == NULL || src == NULL || src->data[0] == NULL || layer > 3U ||
+	    src->width == 0U || src->height == 0U) {
 		return -EINVAL;
 	}
 	cfg = dev->config;
@@ -1938,25 +2004,25 @@ int suniv_display_present_scaled(const struct device *dev, uint8_t layer,
 		return -EINVAL;
 	}
 
-	if (fmt != SUNIV_DISPLAY_FMT_RGB565 && fmt != SUNIV_DISPLAY_FMT_YUYV) {
-		return -ENOTSUP;
-	}
-
 	/* Same size, same place, same format: keep the original zero-copy
 	 * DEBE scanout and leave the frontend off.  Only meaningful on
 	 * LAYER0; an overlay layer always goes through the frontend. */
-	if (layer == 0U && fmt == SUNIV_DISPLAY_FMT_RGB565 &&
+	if (layer == 0U && src->fmt == SUNIV_DISPLAY_FMT_RGB565 &&
 	    cfg->bytes_per_pixel == 2U &&
-	    src_w == cfg->width && src_h == cfg->height &&
+	    src->width == cfg->width && src->height == cfg->height &&
 	    dst_x == 0U && dst_y == 0U &&
 	    dst_w == cfg->width && dst_h == cfg->height) {
-		return suniv_display_present_fb(dev, fb, NULL);
+		return suniv_display_present_fb(dev, src->data[0], NULL);
 	}
 
 #if !defined(CONFIG_DISPLAY_SUNIV_FE)
 	return -ENOTSUP;
 #else
-	ret = suniv_fe_check(fmt, src_w, src_h, dst_w, dst_h);
+	ret = suniv_fe_check(src->fmt, src->width, src->height, dst_w, dst_h);
+	if (ret != 0) {
+		return ret;
+	}
+	ret = suniv_display_check_frame(src);
 	if (ret != 0) {
 		return ret;
 	}
@@ -1989,15 +2055,74 @@ int suniv_display_present_scaled(const struct device *dev, uint8_t layer,
 		goto out;
 	}
 
-	if (fmt == SUNIV_DISPLAY_FMT_YUYV) {
+	switch (src->fmt) {
+	case SUNIV_DISPLAY_FMT_YUYV:
 		/* The frontend reads the packed source through the memory bus,
 		 * not through the CPU cache, so clean any dirty lines first. */
-		sys_cache_data_flush_range((void *)fb, (size_t)src_w * src_h * 2U);
-		frame.src_addr = (uint32_t)(uintptr_t)fb;
-		frame.src_stride = (uint32_t)src_w * 2U;
+		suniv_display_flush_plane(src->data[0], src->stride[0],
+					  (uint32_t)src->width * 2U,
+					  src->height);
+		frame.src_addr[0] = (uint32_t)(uintptr_t)src->data[0];
+		frame.src_stride[0] = src->stride[0];
 		frame.fmt = SUNIV_FE_INPUT_YUYV;
-	} else {
-		size_t bytes = suniv_fe_xrgb8888_bytes(src_w, src_h);
+		break;
+	case SUNIV_DISPLAY_FMT_NV12:
+		suniv_display_flush_plane(src->data[0], src->stride[0],
+					  src->width, src->height);
+		suniv_display_flush_plane(src->data[1], src->stride[1],
+					  src->width, src->height / 2U);
+		frame.src_addr[0] = (uint32_t)(uintptr_t)src->data[0];
+		frame.src_addr[1] = (uint32_t)(uintptr_t)src->data[1];
+		frame.src_stride[0] = src->stride[0];
+		frame.src_stride[1] = src->stride[1];
+		frame.fmt = SUNIV_FE_INPUT_NV12;
+		break;
+	case SUNIV_DISPLAY_FMT_YUV420:
+		suniv_display_flush_plane(src->data[0], src->stride[0],
+					  src->width, src->height);
+		suniv_display_flush_plane(src->data[1], src->stride[1],
+					  src->width / 2U, src->height / 2U);
+		suniv_display_flush_plane(src->data[2], src->stride[2],
+					  src->width / 2U, src->height / 2U);
+		frame.src_addr[0] = (uint32_t)(uintptr_t)src->data[0];
+		frame.src_addr[1] = (uint32_t)(uintptr_t)src->data[1];
+		frame.src_addr[2] = (uint32_t)(uintptr_t)src->data[2];
+		frame.src_stride[0] = src->stride[0];
+		frame.src_stride[1] = src->stride[1];
+		frame.src_stride[2] = src->stride[2];
+		frame.fmt = SUNIV_FE_INPUT_YUV420;
+		break;
+	case SUNIV_DISPLAY_FMT_NV12_TILED: {
+		uint32_t rows32 = ROUND_UP((uint32_t)src->height, 32U);
+		size_t luma_bytes = (size_t)src->stride[0] * rows32;
+		size_t chroma_bytes = (size_t)src->stride[1] *
+				      (ROUND_UP(rows32, 64U) / 2U);
+
+		sys_cache_data_flush_range((void *)src->data[0], luma_bytes);
+		sys_cache_data_flush_range((void *)src->data[1], chroma_bytes);
+		frame.src_addr[0] = (uint32_t)(uintptr_t)src->data[0];
+		frame.src_addr[1] = (uint32_t)(uintptr_t)src->data[1];
+		frame.src_stride[0] = src->stride[0];
+		frame.src_stride[1] = src->stride[1];
+		frame.fmt = SUNIV_FE_INPUT_NV12_TILED;
+		break;
+	}
+	case SUNIV_DISPLAY_FMT_NV16_TILED: {
+		uint32_t rows32 = ROUND_UP((uint32_t)src->height, 32U);
+		size_t luma_bytes = (size_t)src->stride[0] * rows32;
+		size_t chroma_bytes = (size_t)src->stride[1] * rows32;
+
+		sys_cache_data_flush_range((void *)src->data[0], luma_bytes);
+		sys_cache_data_flush_range((void *)src->data[1], chroma_bytes);
+		frame.src_addr[0] = (uint32_t)(uintptr_t)src->data[0];
+		frame.src_addr[1] = (uint32_t)(uintptr_t)src->data[1];
+		frame.src_stride[0] = src->stride[0];
+		frame.src_stride[1] = src->stride[1];
+		frame.fmt = SUNIV_FE_INPUT_NV16_TILED;
+		break;
+	}
+	default: {
+		size_t bytes = suniv_fe_xrgb8888_bytes(src->width, src->height);
 
 		if (bytes > data->fe_scratch_size) {
 			void *scratch = k_aligned_alloc(32U, bytes);
@@ -2016,15 +2141,19 @@ int suniv_display_present_scaled(const struct device *dev, uint8_t layer,
 			data->fe_scratch_size = bytes;
 		}
 
-		suniv_fe_convert_rgb565(fb, data->fe_scratch, src_w, src_h);
+		suniv_fe_convert_rgb565(src->data[0], src->stride[0],
+					data->fe_scratch, src->width,
+					src->height);
 		sys_cache_data_flush_range(data->fe_scratch, bytes);
-		frame.src_addr = (uint32_t)(uintptr_t)data->fe_scratch;
-		frame.src_stride = (uint32_t)src_w * 4U;
+		frame.src_addr[0] = (uint32_t)(uintptr_t)data->fe_scratch;
+		frame.src_stride[0] = (uint32_t)src->width * 4U;
 		frame.fmt = SUNIV_FE_INPUT_XRGB8888;
 		data->fe_conversions++;
+		break;
 	}
-	frame.src_w = src_w;
-	frame.src_h = src_h;
+	}
+	frame.src_w = src->width;
+	frame.src_h = src->height;
 	frame.dst_w = dst_w;
 	frame.dst_h = dst_h;
 

@@ -17,6 +17,25 @@
 /* Source pixel formats accepted by suniv_display_present_scaled(). */
 #define SUNIV_DISPLAY_FMT_RGB565	0x01U
 #define SUNIV_DISPLAY_FMT_YUYV		0x02U
+/* Semi-planar YUV 4:2:0: plane 0 = Y, plane 1 = interleaved U,V. */
+#define SUNIV_DISPLAY_FMT_NV12		0x03U
+/* Planar YUV 4:2:0: plane 0 = Y, plane 1 = U, plane 2 = V. */
+#define SUNIV_DISPLAY_FMT_YUV420	0x04U
+/* NV12 in the video engine MB32 tile layout (32x32 luma tiles, 32x64
+ * luma-coordinate chroma tiles). */
+#define SUNIV_DISPLAY_FMT_NV12_TILED	0x05U
+/* NV16 (4:2:2) in the video engine MB32 tile layout: 32x32 luma tiles and
+ * 32x32 luma-coordinate chroma tiles (16 UV pairs per tile row). */
+#define SUNIV_DISPLAY_FMT_NV16_TILED	0x06U
+
+/* Source frame description for suniv_display_present_scaled(). */
+struct suniv_display_frame {
+	uint32_t fmt;		/* SUNIV_DISPLAY_FMT_* */
+	const void *data[3];	/* plane 0 = packed/Y, 1 = U or UV, 2 = V */
+	uint32_t stride[3];	/* bytes per line of each plane */
+	uint16_t width;		/* source width in pixels */
+	uint16_t height;	/* source height in pixels */
+};
 
 struct suniv_display_stats {
 	uint32_t frame_count;
@@ -279,11 +298,11 @@ void suniv_display_debug_fail_next_load(const struct device *dev);
 /**
  * @brief Present and scale an externally allocated frame through the DEFE.
  *
- * The source buffer is @p src_w x @p src_h pixels; the destination rectangle
- * on the panel is given by @p dst_x, @p dst_y, @p dst_w and @p dst_h.  The
- * DE1.0 frontend scales the source into that rectangle and converts its
- * format, then streams it into the DEBE layer selected by @p layer.  There
- * is no copy of the scaled result.  The display must already be unblanked.
+ * The DE1.0 frontend reads the source frame described by @p src, scales it
+ * into the destination rectangle on the panel (@p dst_x, @p dst_y, @p dst_w
+ * and @p dst_h) and converts its format, then streams it into the DEBE
+ * layer selected by @p layer.  There is no copy of the scaled result.  The
+ * display must already be unblanked.
  *
  * Layer 0 is the primary layer: the stream replaces LAYER0's SDRAM source,
  * so present_fb()/write()/clear() stop the frontend before they touch
@@ -303,36 +322,54 @@ void suniv_display_debug_fail_next_load(const struct device *dev);
  * existing panel-sized framebuffer.  Use suniv_display_present_fb() with a
  * dirty rectangle for that.
  *
- * Source formats:
- * - SUNIV_DISPLAY_FMT_RGB565: packed rows, pitch = src_w * 2.  The words
- *   use the CPU's native byte order, matching the DEBE 1:1 scanout path.
- *   The DE1.0 frontend has no RGB565 input stage (F1C200s manual 5.2.2), so
- *   the driver expands the frame to XRGB8888 in an internal buffer first.
- *   That costs one CPU pass per frame and needs CONFIG_HEAP_MEM_POOL_SIZE
- *   large enough for src_w * src_h * 4 bytes; -ENOMEM is returned otherwise.
- * - SUNIV_DISPLAY_FMT_YUYV: packed rows, pitch = src_w * 2, even width.
- *   The frontend performs BT.601 YUV-to-RGB in hardware.  The driver cleans
- *   the source range from the CPU cache before the frontend reads it.  This
- *   path has not been exercised on hardware yet.
+ * Source formats and plane layout:
+ * - SUNIV_DISPLAY_FMT_RGB565: packed rows in plane 0, stride >= width * 2.
+ *   The words use the CPU's native byte order, matching the DEBE 1:1 scanout
+ *   path.  The DE1.0 frontend has no RGB565 input stage (F1C200s manual
+ *   5.2.2), so the driver expands the frame to XRGB8888 in an internal
+ *   buffer first.  That costs one CPU pass per frame and needs
+ *   CONFIG_HEAP_MEM_POOL_SIZE large enough for width * height * 4 bytes;
+ *   -ENOMEM is returned otherwise.
+ * - SUNIV_DISPLAY_FMT_YUYV: packed rows in plane 0, stride >= width * 2,
+ *   even width.  The frontend performs BT.601 YUV-to-RGB in hardware.
+ * - SUNIV_DISPLAY_FMT_NV12: semi-planar 4:2:0.  Plane 0 is Y (stride >=
+ *   width, height rows), plane 1 is interleaved U,V (stride >= width,
+ *   height / 2 rows).  Width and height must be even.
+ * - SUNIV_DISPLAY_FMT_YUV420: planar 4:2:0.  Plane 0 is Y (stride >= width,
+ *   height rows), plane 1 is U and plane 2 is V (stride >= width / 2,
+ *   height / 2 rows each).  Width and height must be even.
+ * - SUNIV_DISPLAY_FMT_NV12_TILED: NV12 in the video engine MB32 tile
+ *   layout: luma in 32x32-pixel tiles, chroma in 32x64-pixel tiles
+ *   (measured in luma coordinates), tiles stored row by row and the pixels
+ *   linear inside each tile.  Plane 0 is luma and plane 1 is chroma;
+ *   stride[0] and stride[1] are the tile-row pitch in bytes, at least
+ *   ALIGN(width, 32) and a multiple of 32.  The luma plane occupies
+ *   stride[0] * ALIGN(height, 32) bytes and the chroma plane
+ *   stride[1] * ALIGN(ALIGN(height, 32), 64) / 2 bytes.
+ * - SUNIV_DISPLAY_FMT_NV16_TILED: semi-planar 4:2:2 in the same MB32 tile
+ *   layout: luma in 32x32-pixel tiles, chroma in 32x32-pixel tiles
+ *   (measured in luma coordinates).  Plane 0 is luma, plane 1 is chroma;
+ *   both planes occupy stride * ALIGN(height, 32) bytes.
  *
- * For layer 0, when the source matches the panel, the destination is the
- * whole panel and the layer format is RGB565, the zero-copy DEBE scanout is
- * used and the frontend stays off.
+ * The driver cleans the source planes from the data cache before the
+ * frontend reads them, so a CPU-written frame needs no cache maintenance
+ * from the caller.
+ *
+ * For layer 0, when the source is RGB565, matches the panel and the
+ * destination is the whole panel, the zero-copy DEBE scanout is used and
+ * the frontend stays off.
  *
  * @param dev   Display device.
  * @param layer DEBE layer, 0..3.
- * @param fb    32-byte aligned packed source frame, @p src_w * @p src_h
- *              pixels in @p fmt.
- * @param fmt   SUNIV_DISPLAY_FMT_RGB565 or SUNIV_DISPLAY_FMT_YUYV.
- * @param src_w Source width in pixels.
- * @param src_h Source height in pixels.
+ * @param src   Source frame descriptor.
  * @param dst_x Layer X position on the panel.
  * @param dst_y Layer Y position on the panel.
  * @param dst_w Scaled width in pixels (source width output).
  * @param dst_h Scaled height in pixels (source height output).
  *
  * @retval 0 Success.
- * @retval -EINVAL Invalid layer, dimensions, position or scaling ratio.
+ * @retval -EINVAL Invalid layer, dimensions, position, stride or scaling
+ *                ratio.
  * @retval -EBUSY The overlay layer has an SDRAM plane configured.
  * @retval -ENOTSUP Unsupported format or CONFIG_DISPLAY_SUNIV_FE disabled.
  * @retval -ENOMEM No heap for the RGB565 staging buffer.
@@ -341,8 +378,7 @@ void suniv_display_debug_fail_next_load(const struct device *dev);
  * @retval -ETIMEDOUT No VSYNC or DEBE load timeout.
  */
 int suniv_display_present_scaled(const struct device *dev, uint8_t layer,
-				 const void *fb, uint32_t fmt,
-				 uint16_t src_w, uint16_t src_h,
+				 const struct suniv_display_frame *src,
 				 uint16_t dst_x, uint16_t dst_y,
 				 uint16_t dst_w, uint16_t dst_h);
 
