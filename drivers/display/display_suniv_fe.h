@@ -70,6 +70,35 @@ void suniv_fe_start(uintptr_t base);
 int suniv_fe_program_frame(uintptr_t base, const struct suniv_fe_frame *frame);
 
 /**
+ * @brief Program one frame for DEFE write-back and start it.
+ *
+ * Same input/scale/CSC programming as suniv_fe_program_frame(), but disables
+ * the output to the image path (FRM_CTRL.OUT_CTRL = 1), enables write-back
+ * (FRM_CTRL.WB_EN = 1) and stores the scaled/CSC result at @p dst_addr.
+ * The output format is the same packed 32-bit layout the direct path feeds
+ * to the DEBE: word 0xAARRGGBB with A = 0xff (little-endian bytes B,G,R,A),
+ * tightly packed (stride = dst_w * 4).  The frontend
+ * must be enabled with suniv_fe_start() first.  The caller must have cleaned
+ * the source and destination cache ranges.
+ *
+ * @retval 0 Always (register writes cannot fail).
+ */
+int suniv_fe_program_writeback(uintptr_t base, const struct suniv_fe_frame *frame,
+			       uint32_t dst_addr);
+
+/**
+ * @brief Wait for the write-back started by suniv_fe_program_writeback().
+ *
+ * Polls the write-back status/interrupt status and returns when the frame
+ * has completed.  On timeout the frontend is reset and disabled.
+ *
+ * @param timeout_ms Timeout in milliseconds.
+ * @retval 0 Write-back completed.
+ * @retval -ETIMEDOUT Write-back did not complete and the frontend was stopped.
+ */
+int suniv_fe_wait_writeback(uintptr_t base, uint32_t timeout_ms);
+
+/**
  * @brief Reset and disable the frontend (FRM_START = 0, EN = 0).
  */
 void suniv_fe_stop(uintptr_t base);

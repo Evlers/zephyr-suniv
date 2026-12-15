@@ -43,7 +43,7 @@ Allwinner **suniv** 系列（F1C100s / F1C200s，ARM926EJ-S，ARMv5TEJ）的
 | I2C | verified | TWI0，中断 + 异步 |
 | PWM | verified | |
 | LRADC | verified | 6-bit ADC |
-| RGB 显示 | verified | DEBE/TCON0，DEFE 缩放/CSC |
+| RGB 显示 | verified | DEBE/TCON0，DEFE 缩放/CSC 与写回 |
 | 音频 codec | verified | 内部 DAC/ADC |
 | Watchdog | verified | 1..16 s |
 | Boot mailbox | verified | `fel`，`bootinfo` |

@@ -271,6 +271,8 @@ struct suniv_display_data {
 	uint32_t fe_frames;
 	uint32_t fe_conversions;
 	uint32_t fe_errors;
+	uint32_t fe_writebacks;
+	uint32_t fe_writeback_errors;
 	bool fe_active;
 	/* DEBE layer currently fed by the frontend; valid while fe_active. */
 	uint8_t fe_layer;
@@ -1961,6 +1963,119 @@ static int suniv_display_check_frame(const struct suniv_display_frame *src)
 		return -ENOTSUP;
 	}
 }
+static int suniv_display_prepare_fe_frame_locked(const struct device *dev,
+					 const struct suniv_display_frame *src,
+					 uint16_t dst_w, uint16_t dst_h,
+					 struct suniv_fe_frame *frame)
+{
+	struct suniv_display_data *data = dev->data;
+	int ret;
+
+	switch (src->fmt) {
+	case SUNIV_DISPLAY_FMT_YUYV:
+		/* The frontend reads the packed source through the memory bus,
+		 * not through the CPU cache, so clean any dirty lines first. */
+		suniv_display_flush_plane(src->data[0], src->stride[0],
+					  (uint32_t)src->width * 2U,
+					  src->height);
+		frame->src_addr[0] = (uint32_t)(uintptr_t)src->data[0];
+		frame->src_stride[0] = src->stride[0];
+		frame->fmt = SUNIV_FE_INPUT_YUYV;
+		break;
+	case SUNIV_DISPLAY_FMT_NV12:
+		suniv_display_flush_plane(src->data[0], src->stride[0],
+					  src->width, src->height);
+		suniv_display_flush_plane(src->data[1], src->stride[1],
+					  src->width, src->height / 2U);
+		frame->src_addr[0] = (uint32_t)(uintptr_t)src->data[0];
+		frame->src_addr[1] = (uint32_t)(uintptr_t)src->data[1];
+		frame->src_stride[0] = src->stride[0];
+		frame->src_stride[1] = src->stride[1];
+		frame->fmt = SUNIV_FE_INPUT_NV12;
+		break;
+	case SUNIV_DISPLAY_FMT_YUV420:
+		suniv_display_flush_plane(src->data[0], src->stride[0],
+					  src->width, src->height);
+		suniv_display_flush_plane(src->data[1], src->stride[1],
+					  src->width / 2U, src->height / 2U);
+		suniv_display_flush_plane(src->data[2], src->stride[2],
+					  src->width / 2U, src->height / 2U);
+		frame->src_addr[0] = (uint32_t)(uintptr_t)src->data[0];
+		frame->src_addr[1] = (uint32_t)(uintptr_t)src->data[1];
+		frame->src_addr[2] = (uint32_t)(uintptr_t)src->data[2];
+		frame->src_stride[0] = src->stride[0];
+		frame->src_stride[1] = src->stride[1];
+		frame->src_stride[2] = src->stride[2];
+		frame->fmt = SUNIV_FE_INPUT_YUV420;
+		break;
+	case SUNIV_DISPLAY_FMT_NV12_TILED: {
+		uint32_t rows32 = ROUND_UP((uint32_t)src->height, 32U);
+		size_t luma_bytes = (size_t)src->stride[0] * rows32;
+		size_t chroma_bytes = (size_t)src->stride[1] *
+				      (ROUND_UP(rows32, 64U) / 2U);
+
+		sys_cache_data_flush_range((void *)src->data[0], luma_bytes);
+		sys_cache_data_flush_range((void *)src->data[1], chroma_bytes);
+		frame->src_addr[0] = (uint32_t)(uintptr_t)src->data[0];
+		frame->src_addr[1] = (uint32_t)(uintptr_t)src->data[1];
+		frame->src_stride[0] = src->stride[0];
+		frame->src_stride[1] = src->stride[1];
+		frame->fmt = SUNIV_FE_INPUT_NV12_TILED;
+		break;
+	}
+	case SUNIV_DISPLAY_FMT_NV16_TILED: {
+		uint32_t rows32 = ROUND_UP((uint32_t)src->height, 32U);
+		size_t luma_bytes = (size_t)src->stride[0] * rows32;
+		size_t chroma_bytes = (size_t)src->stride[1] * rows32;
+
+		sys_cache_data_flush_range((void *)src->data[0], luma_bytes);
+		sys_cache_data_flush_range((void *)src->data[1], chroma_bytes);
+		frame->src_addr[0] = (uint32_t)(uintptr_t)src->data[0];
+		frame->src_addr[1] = (uint32_t)(uintptr_t)src->data[1];
+		frame->src_stride[0] = src->stride[0];
+		frame->src_stride[1] = src->stride[1];
+		frame->fmt = SUNIV_FE_INPUT_NV16_TILED;
+		break;
+	}
+	default: {
+		size_t bytes = suniv_fe_xrgb8888_bytes(src->width, src->height);
+
+		if (bytes > data->fe_scratch_size) {
+			void *scratch = k_aligned_alloc(32U, bytes);
+
+			if (scratch == NULL) {
+				LOG_ERR("DEFE staging buffer allocation failed (%u bytes)",
+					(uint32_t)bytes);
+				data->fe_errors++;
+				ret = -ENOMEM;
+				return ret;
+			}
+			if (data->fe_scratch != NULL) {
+				k_free(data->fe_scratch);
+			}
+			data->fe_scratch = scratch;
+			data->fe_scratch_size = bytes;
+		}
+
+		suniv_fe_convert_rgb565(src->data[0], src->stride[0],
+					data->fe_scratch, src->width,
+					src->height);
+		sys_cache_data_flush_range(data->fe_scratch, bytes);
+		frame->src_addr[0] = (uint32_t)(uintptr_t)data->fe_scratch;
+		frame->src_stride[0] = (uint32_t)src->width * 4U;
+		frame->fmt = SUNIV_FE_INPUT_XRGB8888;
+		data->fe_conversions++;
+		break;
+	}
+	}
+
+	frame->src_w = src->width;
+	frame->src_h = src->height;
+	frame->dst_w = dst_w;
+	frame->dst_h = dst_h;
+	return 0;
+}
+
 #endif /* CONFIG_DISPLAY_SUNIV_FE */
 
 /*
@@ -2055,107 +2170,11 @@ int suniv_display_present_scaled(const struct device *dev, uint8_t layer,
 		goto out;
 	}
 
-	switch (src->fmt) {
-	case SUNIV_DISPLAY_FMT_YUYV:
-		/* The frontend reads the packed source through the memory bus,
-		 * not through the CPU cache, so clean any dirty lines first. */
-		suniv_display_flush_plane(src->data[0], src->stride[0],
-					  (uint32_t)src->width * 2U,
-					  src->height);
-		frame.src_addr[0] = (uint32_t)(uintptr_t)src->data[0];
-		frame.src_stride[0] = src->stride[0];
-		frame.fmt = SUNIV_FE_INPUT_YUYV;
-		break;
-	case SUNIV_DISPLAY_FMT_NV12:
-		suniv_display_flush_plane(src->data[0], src->stride[0],
-					  src->width, src->height);
-		suniv_display_flush_plane(src->data[1], src->stride[1],
-					  src->width, src->height / 2U);
-		frame.src_addr[0] = (uint32_t)(uintptr_t)src->data[0];
-		frame.src_addr[1] = (uint32_t)(uintptr_t)src->data[1];
-		frame.src_stride[0] = src->stride[0];
-		frame.src_stride[1] = src->stride[1];
-		frame.fmt = SUNIV_FE_INPUT_NV12;
-		break;
-	case SUNIV_DISPLAY_FMT_YUV420:
-		suniv_display_flush_plane(src->data[0], src->stride[0],
-					  src->width, src->height);
-		suniv_display_flush_plane(src->data[1], src->stride[1],
-					  src->width / 2U, src->height / 2U);
-		suniv_display_flush_plane(src->data[2], src->stride[2],
-					  src->width / 2U, src->height / 2U);
-		frame.src_addr[0] = (uint32_t)(uintptr_t)src->data[0];
-		frame.src_addr[1] = (uint32_t)(uintptr_t)src->data[1];
-		frame.src_addr[2] = (uint32_t)(uintptr_t)src->data[2];
-		frame.src_stride[0] = src->stride[0];
-		frame.src_stride[1] = src->stride[1];
-		frame.src_stride[2] = src->stride[2];
-		frame.fmt = SUNIV_FE_INPUT_YUV420;
-		break;
-	case SUNIV_DISPLAY_FMT_NV12_TILED: {
-		uint32_t rows32 = ROUND_UP((uint32_t)src->height, 32U);
-		size_t luma_bytes = (size_t)src->stride[0] * rows32;
-		size_t chroma_bytes = (size_t)src->stride[1] *
-				      (ROUND_UP(rows32, 64U) / 2U);
-
-		sys_cache_data_flush_range((void *)src->data[0], luma_bytes);
-		sys_cache_data_flush_range((void *)src->data[1], chroma_bytes);
-		frame.src_addr[0] = (uint32_t)(uintptr_t)src->data[0];
-		frame.src_addr[1] = (uint32_t)(uintptr_t)src->data[1];
-		frame.src_stride[0] = src->stride[0];
-		frame.src_stride[1] = src->stride[1];
-		frame.fmt = SUNIV_FE_INPUT_NV12_TILED;
-		break;
+	ret = suniv_display_prepare_fe_frame_locked(dev, src, dst_w, dst_h,
+						    &frame);
+	if (ret != 0) {
+		goto out;
 	}
-	case SUNIV_DISPLAY_FMT_NV16_TILED: {
-		uint32_t rows32 = ROUND_UP((uint32_t)src->height, 32U);
-		size_t luma_bytes = (size_t)src->stride[0] * rows32;
-		size_t chroma_bytes = (size_t)src->stride[1] * rows32;
-
-		sys_cache_data_flush_range((void *)src->data[0], luma_bytes);
-		sys_cache_data_flush_range((void *)src->data[1], chroma_bytes);
-		frame.src_addr[0] = (uint32_t)(uintptr_t)src->data[0];
-		frame.src_addr[1] = (uint32_t)(uintptr_t)src->data[1];
-		frame.src_stride[0] = src->stride[0];
-		frame.src_stride[1] = src->stride[1];
-		frame.fmt = SUNIV_FE_INPUT_NV16_TILED;
-		break;
-	}
-	default: {
-		size_t bytes = suniv_fe_xrgb8888_bytes(src->width, src->height);
-
-		if (bytes > data->fe_scratch_size) {
-			void *scratch = k_aligned_alloc(32U, bytes);
-
-			if (scratch == NULL) {
-				LOG_ERR("DEFE staging buffer allocation failed (%u bytes)",
-					(uint32_t)bytes);
-				data->fe_errors++;
-				ret = -ENOMEM;
-				goto out;
-			}
-			if (data->fe_scratch != NULL) {
-				k_free(data->fe_scratch);
-			}
-			data->fe_scratch = scratch;
-			data->fe_scratch_size = bytes;
-		}
-
-		suniv_fe_convert_rgb565(src->data[0], src->stride[0],
-					data->fe_scratch, src->width,
-					src->height);
-		sys_cache_data_flush_range(data->fe_scratch, bytes);
-		frame.src_addr[0] = (uint32_t)(uintptr_t)data->fe_scratch;
-		frame.src_stride[0] = (uint32_t)src->width * 4U;
-		frame.fmt = SUNIV_FE_INPUT_XRGB8888;
-		data->fe_conversions++;
-		break;
-	}
-	}
-	frame.src_w = src->width;
-	frame.src_h = src->height;
-	frame.dst_w = dst_w;
-	frame.dst_h = dst_h;
 
 	if (!data->fe_active) {
 		suniv_fe_start(cfg->defe);
@@ -2225,6 +2244,95 @@ int suniv_display_present_scaled(const struct device *dev, uint8_t layer,
 	data->fe_frames++;
 	data->frame_count++;
 	data->swap_count++;
+out:
+	k_mutex_unlock(&data->lock);
+	return ret;
+#endif
+}
+
+int suniv_display_writeback_scaled(const struct device *dev,
+				   const struct suniv_display_frame *src,
+				   uint16_t dst_w, uint16_t dst_h,
+				   void *dst, size_t dst_len)
+{
+	const struct suniv_display_config *cfg;
+	struct suniv_display_data *data;
+	size_t bytes;
+	size_t cache_bytes;
+#if defined(CONFIG_DISPLAY_SUNIV_FE)
+	struct suniv_fe_frame frame = {0};
+	int ret;
+#endif
+
+	if (dev == NULL || src == NULL || src->data[0] == NULL || dst == NULL ||
+	    src->width == 0U || src->height == 0U ||
+	    dst_w == 0U || dst_h == 0U) {
+		return -EINVAL;
+	}
+	cfg = dev->config;
+	data = dev->data;
+	if (!data->started) {
+		return -EAGAIN;
+	}
+	if (((uintptr_t)dst & 31U) != 0U) {
+		return -EINVAL;
+	}
+	if ((size_t)dst_w > SIZE_MAX / 4U / dst_h) {
+		return -EINVAL;
+	}
+	bytes = (size_t)dst_w * dst_h * 4U;
+	cache_bytes = ROUND_UP(bytes, 32U) + 32U;
+	if (dst_len < cache_bytes) {
+		return -EINVAL;
+	}
+
+#if !defined(CONFIG_DISPLAY_SUNIV_FE)
+	return -ENOTSUP;
+#else
+	ret = suniv_fe_check(src->fmt, src->width, src->height, dst_w, dst_h);
+	if (ret != 0) {
+		return ret;
+	}
+	ret = suniv_display_check_frame(src);
+	if (ret != 0) {
+		return ret;
+	}
+
+	k_mutex_lock(&data->lock, K_FOREVER);
+	if (data->debe_fault) {
+		ret = -EIO;
+		goto out;
+	}
+	if (data->fe_active) {
+		/* Direct display owns the frontend; keep it running. */
+		ret = -EBUSY;
+		goto out;
+	}
+
+	ret = suniv_display_prepare_fe_frame_locked(dev, src, dst_w, dst_h,
+						    &frame);
+	if (ret != 0) {
+		goto out;
+	}
+
+	/* Clean the destination first so dirty CPU lines cannot overwrite
+	 * the write-back result later, then let the frontend write it. */
+	sys_cache_data_flush_range(dst, cache_bytes);
+
+	suniv_fe_start(cfg->defe);
+	(void)suniv_fe_program_writeback(cfg->defe, &frame,
+					 (uint32_t)(uintptr_t)dst);
+	ret = suniv_fe_wait_writeback(cfg->defe,
+				      CONFIG_DISPLAY_SUNIV_FE_WB_TIMEOUT_MS);
+	suniv_fe_stop(cfg->defe);
+
+	if (ret == 0) {
+		sys_cache_data_invd_range(dst, cache_bytes);
+		data->fe_writebacks++;
+	} else {
+		data->fe_writeback_errors++;
+		data->fe_errors++;
+	}
 out:
 	k_mutex_unlock(&data->lock);
 	return ret;
@@ -2467,6 +2575,8 @@ int suniv_display_get_stats(const struct device *dev, struct suniv_display_stats
 	stats->fe_frames = data->fe_frames;
 	stats->fe_conversions = data->fe_conversions;
 	stats->fe_errors = data->fe_errors;
+	stats->fe_writebacks = data->fe_writebacks;
+	stats->fe_writeback_errors = data->fe_writeback_errors;
 	stats->brightness = data->brightness;
 	stats->blanked = data->blanked;
 	return 0;

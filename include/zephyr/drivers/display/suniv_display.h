@@ -77,6 +77,8 @@ struct suniv_display_stats {
 	uint32_t fe_frames;
 	uint32_t fe_conversions;
 	uint32_t fe_errors;
+	uint32_t fe_writebacks;
+	uint32_t fe_writeback_errors;
 	uint8_t brightness;
 	bool blanked;
 };
@@ -381,6 +383,54 @@ int suniv_display_present_scaled(const struct device *dev, uint8_t layer,
 				 const struct suniv_display_frame *src,
 				 uint16_t dst_x, uint16_t dst_y,
 				 uint16_t dst_w, uint16_t dst_h);
+
+/**
+ * @brief Render and scale a frame into a caller-owned buffer (DEFE write-back).
+ *
+ * Uses the DE1.0 frontend scaler and colour-space converter to render the
+ * source frame described by @p src into @p dst without displaying it.  The
+ * scaled result is packed 32-bit ARGB8888 (word 0xAARRGGBB, A = 0xff;
+ * little-endian memory bytes B,G,R,A), four bytes per pixel, row-major and
+ * tightly packed: row stride is @p dst_w * 4 bytes.  The
+ * destination buffer must be 32-byte aligned and at least
+ * ROUND_UP(dst_w * dst_h * 4, 32) + 32 bytes.  The frontend may write a
+ * burst past the last pixel into that 32-byte tail padding; the padding
+ * contents are unspecified, other bytes outside the buffer are never touched.
+ *
+ * Write-back and direct display share the same frontend.  If a scaled stream
+ * is currently feeding a DEBE layer (suniv_display_present_scaled() without
+ * a following suniv_display_scaled_stop()), this call returns -EBUSY and
+ * leaves the running display stream untouched.  Write-back itself does not
+ * modify DEBE or TCON state, so the panel keeps scanning its current
+ * framebuffer while it runs.  The frontend is stopped again before the call
+ * returns.
+ *
+ * The driver cleans the source planes and the destination buffer from the
+ * data cache as needed; after the call returns, the CPU sees the written
+ * pixels.
+ *
+ * @param dev     Display device.
+ * @param src     Source frame descriptor (same formats as
+ *                suniv_display_present_scaled()).
+ * @param dst_w   Scaled output width in pixels (1..1280).
+ * @param dst_h   Scaled output height in pixels (1..1280).
+ * @param dst     Destination buffer, 32-byte aligned.
+ * @param dst_len Destination buffer size in bytes; at least
+ *                ROUND_UP(dst_w * dst_h * 4, 32) + 32.
+ *
+ * @retval 0 Success.
+ * @retval -EINVAL Invalid device/frame/dimensions/buffer alignment or size.
+ * @retval -EBUSY A direct-display frontend stream is active.
+ * @retval -ENOTSUP Unsupported input format or CONFIG_DISPLAY_SUNIV_FE
+ *                 disabled.
+ * @retval -ENOMEM No heap for the RGB565 staging buffer.
+ * @retval -EIO Display engine fault.
+ * @retval -ETIMEDOUT Write-back did not complete; frontend was stopped.
+ */
+int suniv_display_writeback_scaled(const struct device *dev,
+				   const struct suniv_display_frame *src,
+				   uint16_t dst_w, uint16_t dst_h,
+				   void *dst, size_t dst_len);
 
 /**
  * @brief Stop the frontend stream and restore its layer.

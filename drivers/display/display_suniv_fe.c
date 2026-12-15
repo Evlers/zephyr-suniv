@@ -51,6 +51,7 @@
 #include <stdint.h>
 
 #include <zephyr/arch/cpu.h>
+#include <zephyr/kernel.h>
 #include <zephyr/drivers/display/suniv_display.h>
 #include <zephyr/sys/sys_io.h>
 #include <zephyr/sys/util.h>
@@ -64,6 +65,8 @@
 #define FE_FRM_CTRL		0x004U
 #define FE_FRM_COEF_ACCESS	BIT(23)
 #define FE_FRM_FRM_START	BIT(16)
+#define FE_FRM_OUT_CTRL		BIT(11)
+#define FE_FRM_WB_EN		BIT(2)
 #define FE_FRM_REG_RDY		BIT(0)
 #define FE_BYPASS		0x008U
 #define FE_BYPASS_CSC		BIT(1)
@@ -94,6 +97,14 @@
 #define FE_OUTPUT_BYTE_SEQ	BIT(8)
 #define FE_OUTPUT_FMT_RGB8888	1U	/* interleaved RGB8888, BSP value */
 #define FE_OUTPUT_FMT_XRGB8888	(FE_OUTPUT_BYTE_SEQ | FE_OUTPUT_FMT_RGB8888)
+#define FE_WB_ADDR		0x050U
+#define FE_INT_EN		0x060U
+#define FE_INT_EN_WB		BIT(7)
+#define FE_INT_STATUS		0x064U
+#define FE_INT_STATUS_WB	BIT(7)
+#define FE_STATUS		0x068U
+#define FE_STATUS_WB		BIT(1)
+#define FE_STATUS_FRM_BUSY	BIT(0)
 #define FE_CSC_COEF(n)		(0x070U + 4U * (n))
 #define FE_INSIZE		0x100U
 #define FE_OUTSIZE		0x104U
@@ -214,12 +225,12 @@ void suniv_fe_start(uintptr_t base)
 	suniv_fe_write(base, FE_FRM_CTRL, 0U);
 }
 
-int suniv_fe_program_frame(uintptr_t base, const struct suniv_fe_frame *frame)
+static void suniv_fe_program_setup(uintptr_t base,
+					const struct suniv_fe_frame *frame)
 {
 	uint32_t horz_off = suniv_fe_coef_offset(frame->src_w, frame->dst_w);
 	uint32_t vert_off = suniv_fe_coef_offset(frame->src_h, frame->dst_h);
 	uint32_t input_fmt;
-	uint32_t frm;
 	bool yuv = true;
 	bool tiled = false;
 	uint32_t planes = 1U;
@@ -329,6 +340,14 @@ int suniv_fe_program_frame(uintptr_t base, const struct suniv_fe_frame *frame)
 	suniv_fe_write(base, FE_HORZFACT, suniv_fe_factor(frame->src_w, frame->dst_w));
 	suniv_fe_write(base, FE_VERTFACT, suniv_fe_factor(frame->src_h, frame->dst_h));
 
+}
+
+int suniv_fe_program_frame(uintptr_t base, const struct suniv_fe_frame *frame)
+{
+	uint32_t frm;
+
+	suniv_fe_program_setup(base, frame);
+
 	/* Publish the new register set for the next frame, then start it.
 	 * Both writes are read-modify-write so FRM_START is never cleared. */
 	frm = suniv_fe_read(base, FE_FRM_CTRL);
@@ -340,6 +359,70 @@ int suniv_fe_program_frame(uintptr_t base, const struct suniv_fe_frame *frame)
 	frm |= FE_FRM_FRM_START;
 	suniv_fe_write(base, FE_FRM_CTRL, frm);
 
+	return 0;
+}
+
+int suniv_fe_program_writeback(uintptr_t base, const struct suniv_fe_frame *frame,
+			       uint32_t dst_addr)
+{
+	uint32_t frm;
+
+	suniv_fe_program_setup(base, frame);
+
+	/* Take the write-back path: disable the image output, point the
+	 * write-back address at the caller's buffer and enable the
+	 * write-back end interrupt/status.  WB_EN is self-cleared when the
+	 * frame starts; the completion is reported through FE_INT_STATUS. */
+	suniv_fe_write(base, FE_WB_ADDR, dst_addr);
+	suniv_fe_write(base, FE_INT_EN, FE_INT_EN_WB);
+	suniv_fe_write(base, FE_INT_STATUS, FE_INT_STATUS_WB);
+
+	frm = suniv_fe_read(base, FE_FRM_CTRL);
+	frm &= ~FE_FRM_COEF_ACCESS;
+	frm |= FE_FRM_REG_RDY | FE_FRM_OUT_CTRL | FE_FRM_WB_EN;
+	suniv_fe_write(base, FE_FRM_CTRL, frm);
+
+	frm = suniv_fe_read(base, FE_FRM_CTRL);
+	frm |= FE_FRM_FRM_START;
+	suniv_fe_write(base, FE_FRM_CTRL, frm);
+
+	return 0;
+}
+
+int suniv_fe_wait_writeback(uintptr_t base, uint32_t timeout_ms)
+{
+	int64_t deadline = k_uptime_get() + (int64_t)timeout_ms;
+	bool waited = false;
+
+	for (;;) {
+		uint32_t status = suniv_fe_read(base, FE_STATUS);
+		uint32_t ints = suniv_fe_read(base, FE_INT_STATUS);
+		uint32_t frm = suniv_fe_read(base, FE_FRM_CTRL);
+
+		if ((ints & FE_INT_STATUS_WB) != 0U) {
+			break;
+		}
+		/* Some frames are so small that they finish before the first
+		 * status poll.  Waiting at least one tick and seeing busy/WB
+		 * cleared with WB_EN self-cleared means the frame was
+		 * processed. */
+		if (waited && !(status & FE_STATUS_FRM_BUSY) &&
+		    !(status & FE_STATUS_WB) &&
+		    (frm & FE_FRM_WB_EN) == 0U) {
+			break;
+		}
+
+		if (k_uptime_get() >= deadline) {
+			suniv_fe_write(base, FE_INT_EN, 0U);
+			suniv_fe_stop(base);
+			return -ETIMEDOUT;
+		}
+		k_busy_wait(100);
+		waited = true;
+	}
+
+	suniv_fe_write(base, FE_INT_EN, 0U);
+	suniv_fe_write(base, FE_INT_STATUS, FE_INT_STATUS_WB);
 	return 0;
 }
 

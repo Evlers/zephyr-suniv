@@ -45,7 +45,7 @@ yet.
 | I2C | verified | TWI0, IRQ + async |
 | PWM | verified | |
 | LRADC | verified | 6-bit ADC |
-| RGB display | verified | DEBE/TCON0, DEFE scale/CSC |
+| RGB display | verified | DEBE/TCON0, DEFE scale/CSC and writeback |
 | Audio codec | verified | internal DAC/ADC |
 | Watchdog | verified | 1..16 s |
 | Boot mailbox | verified | `fel`, `bootinfo` |

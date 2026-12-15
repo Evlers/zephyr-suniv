@@ -320,6 +320,15 @@ config DISPLAY_SUNIV_FE
 	  the application explicitly calls suniv_display_present_scaled()
 	  with a different size or format.
 
+config DISPLAY_SUNIV_FE_WB_TIMEOUT_MS
+	int "DEFE write-back timeout"
+	default 100
+	range 10 1000
+	help
+	  Time to wait for a DEFE write-back frame to complete before
+	  resetting the frontend and returning -ETIMEDOUT from
+	  suniv_display_writeback_scaled().
+
 endif # DISPLAY_SUNIV
 
 config DISPLAY_SUNIV_BACKLIGHT
