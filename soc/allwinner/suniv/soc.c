@@ -16,6 +16,7 @@
 #include <zephyr/init.h>
 #include <zephyr/arch/cpu.h>
 #include <zephyr/devicetree.h>
+#include <zephyr/dt-bindings/clock/suniv-ccu.h>
 #include <zephyr/sys/reboot.h>
 #include <zephyr/sys/sys_io.h>
 #include <zephyr/sys/util.h>
@@ -394,6 +395,20 @@ static void soc_clock_init(void)
 }
 
 /*
+ * FEL can leave USB connected across an xfel jump to DDR. Hold the
+ * controller and PHY in reset until their drivers take over, even if
+ * the application never enables USB. Both early boot and reboot run
+ * outside the normal reset driver and scheduler lifetime.
+ */
+static void soc_usb_assert_reset(void)
+{
+	sys_clear_bit(CCU_BASE + ALLWINNER_CCU_ID_REG(RST_BUS_OTG),
+		      ALLWINNER_CCU_ID_BIT(RST_BUS_OTG));
+	sys_clear_bit(CCU_BASE + ALLWINNER_CCU_ID_REG(RST_USB_PHY),
+		      ALLWINNER_CCU_ID_BIT(RST_USB_PHY));
+}
+
+/*
  * The ARM9 port's default sys_arch_reboot() only disables the MMU/caches and
  * jumps back to z_arm_reset(); it does not reset the SoC, so the BROM never
  * runs again. Reset through the suniv watchdog instead: with an erased SPI
@@ -407,6 +422,8 @@ void sys_arch_reboot(int type)
 	sys_write32(0U, WDOG_MODE);              /* shortest interval */
 	sys_write32(1U, WDOG_MODE);              /* enable */
 	sys_write32(WDOG_RESET_KEY, WDOG_CTRL);  /* reload the counter */
+
+	soc_usb_assert_reset();
 
 	for (;;) {
 	}
@@ -433,8 +450,18 @@ SYS_INIT(soc_clock_debug_init, APPLICATION, 0);
 
 static int soc_early_init(void)
 {
-	/* A warm hand-off may leave the watchdog armed. */
-	sys_write32(0U, WDOG_MODE);
+	/* Keep the boot watchdog covering clock and device initialization.
+	 * The watchdog driver handles an explicit WDT_DISABLE_AT_BOOT.
+	 */
+	if (IS_ENABLED(CONFIG_WDT_SUNIV)) {
+		if (sys_read32(WDOG_MODE) & BIT(0)) {
+			sys_write32(WDOG_RESET_KEY, WDOG_CTRL);
+		}
+	} else {
+		sys_write32(0U, WDOG_MODE);
+	}
+
+	soc_usb_assert_reset();
 
 	/* Direct FEL boot skips the vendor bootloader's clock setup. */
 	soc_clock_init();
