@@ -4,11 +4,13 @@
 description: |
   Allwinner suniv boot mailbox.
 
-  The bootloader and the application share a 64-byte mailbox at the end of
-  the reliable low SRAM window (0x7fc0-0x7fff). boot_record carries the
-  validity magic, layout version, feature flags and the consecutive-boot
-  counter; fel_request is the application-to-bootloader FEL request and
-  dram_size_mb is the DRAM size detected by the bootloader.
+  The bootloader and the application share a 64-byte mailbox in the separate
+  SRAM window at 0xB000-0xB03F, above the bootloader's 32 KiB SRAM image.
+  The boot record protects the watchdog flags, consecutive boot count
+  and detected DRAM size with CRC-32/IEEE. The BROM context and one-shot
+  FEL request occupy separate fields outside the record. The bootloader
+  requires both a valid record and the request pair because xfel SPI
+  transfers can overwrite the mailbox.
 
 compatible: "allwinner,suniv-boot-mailbox"
 

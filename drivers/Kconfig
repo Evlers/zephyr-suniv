@@ -42,8 +42,9 @@ config BOOT_MAILBOX_SUNIV
 	default y
 	depends on DT_HAS_ALLWINNER_SUNIV_BOOT_MAILBOX_ENABLED
 	select CACHE_MANAGEMENT
+	select CRC
 	help
-	  Shared bootloader/application mailbox at the end of low SRAM. It
+	  Shared bootloader/application mailbox in SRAM at 0xB000. It
 	  provides the application-to-bootloader FEL request and the DRAM size
 	  reported by the bootloader. The size is available through
 	  suniv_boot_get_dram_size_mb() and the bootinfo shell command.

@@ -426,9 +426,9 @@
 		status = "okay";
 	};
 
-	boot_mbox: boot-mailbox@7fc0 {
+	boot_mbox: boot-mailbox@b000 {
 		compatible = "allwinner,suniv-boot-mailbox";
-		reg = <0x00007fc0 0x40>;
+		reg = <0x0000b000 0x40>;
 	};
 
 	dram: memory@80000000 {
