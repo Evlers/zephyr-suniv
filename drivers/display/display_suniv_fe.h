@@ -5,9 +5,9 @@
  *
  * Allwinner suniv DE1.0 frontend (DEFE) register-level interface.
  *
- * This is a private interface between display_suniv.c (which owns the DEBE
- * layer, the VSYNC handshake and the display API) and display_suniv_fe.c
- * (which owns the DEFE registers).  It is not part of the public API.
+ * display_suniv_scale.c prepares the source and handles write-back.
+ * display_suniv_be.c switches the frontend stream and layer routing
+ * together. Only display_suniv_fe.c accesses the DEFE registers.
  */
 
 #ifndef ZEPHYR_DRIVERS_DISPLAY_DISPLAY_SUNIV_FE_H_
@@ -42,6 +42,7 @@ struct suniv_fe_frame {
 	uint16_t dst_w;
 	uint16_t dst_h;
 	enum suniv_fe_input fmt;
+	bool full_range;
 };
 
 /**
@@ -89,8 +90,7 @@ int suniv_fe_program_writeback(uintptr_t base, const struct suniv_fe_frame *fram
 /**
  * @brief Wait for the write-back started by suniv_fe_program_writeback().
  *
- * Polls the write-back status/interrupt status and returns when the frame
- * has completed.  On timeout the frontend is reset and disabled.
+ * Requires the latched write-back completion event.  On timeout the frontend is reset and disabled.
  *
  * @param timeout_ms Timeout in milliseconds.
  * @retval 0 Write-back completed.

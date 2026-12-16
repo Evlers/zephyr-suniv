@@ -181,11 +181,10 @@ config DISPLAY_SUNIV_DEBE_LOAD_TIMEOUT_MS
 	default 100
 	range 0 1000
 	help
-	  Time to wait for the DEBE LOAD_START acknowledgement in the blocking
-	  display_write()/clear()/blanking paths.  The async present path does
-	  not wait; this timeout only protects the internal writes and the
-	  unblank handshake.  Set to 0 in a test build to force the load
-	  timeout/recovery path.
+	  Time to wait for DEBE to clear LOAD_START on a manual load.
+	  This applies to blocking updates, layer switches and completion
+	  waits for asynchronous presents. Set to 0 in a test build to
+	  exercise the timeout and recovery paths.
 
 config DISPLAY_SUNIV_FB_CALLER_OWNED
 	bool
@@ -260,8 +259,8 @@ config DISPLAY_SUNIV_TEST_HOOKS
 	bool "Expose fault-injection hooks for tests"
 	default n
 	help
-	  Expose suniv_display_debug_fail_next_load() and the related fault
-	  injection state for cleartest and load-timeout recovery validation.
+	  Enable the load-timeout injection hook in suniv_display_test.h
+	  for display recovery tests.
 	  Keep this disabled in production images.
 
 config DISPLAY_SUNIV_DIRTY_SYNC
@@ -309,11 +308,10 @@ config DISPLAY_SUNIV_FE
 	default y
 	help
 	  Compile the DE1.0 display frontend path used by
-	  suniv_display_present_scaled().  The frontend scales YUYV (with
-	  BT.601 YUV-to-RGB) or XRGB8888 into DEBE LAYER0 and replaces the
-	  layer's SDRAM source through the video channel.  RGB565 sources
-	  are expanded to XRGB8888 in a staging buffer because the DE1.0
-	  frontend has no RGB565 input stage.
+	  suniv_display_present_scaled(). The frontend supports packed,
+	  planar and tiled YUV with per-frame video or JPEG range selection.
+	  RGB565 frames that require conversion use up to two heap-backed
+	  XRGB8888 buffers. The active source stays intact on allocation failure.
 
 	  This does not change the default 1:1 zero-copy scanout:
 	  suniv_display_present_fb() and the internal framebuffer paths keep

@@ -3,7 +3,7 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  *
- * Suniv display driver-specific diagnostics for acceptance tests.
+ * Suniv display extensions for scanout, composition, scaling and statistics.
  */
 
 #ifndef ZEPHYR_DRIVERS_DISPLAY_SUNIV_DISPLAY_H_
@@ -28,6 +28,12 @@
  * 32x32 luma-coordinate chroma tiles (16 UV pairs per tile row). */
 #define SUNIV_DISPLAY_FMT_NV16_TILED	0x06U
 
+/** YCbCr code values. Zero-initialized video frames keep the BT.601 default. */
+enum suniv_display_color_range {
+	SUNIV_DISPLAY_RANGE_LIMITED = 0, /**< Video, Y 16..235 and Cb/Cr 16..240. */
+	SUNIV_DISPLAY_RANGE_FULL,       /**< JPEG, Y and Cb/Cr 0..255. */
+};
+
 /* Source frame description for suniv_display_present_scaled(). */
 struct suniv_display_frame {
 	uint32_t fmt;		/* SUNIV_DISPLAY_FMT_* */
@@ -35,6 +41,7 @@ struct suniv_display_frame {
 	uint32_t stride[3];	/* bytes per line of each plane */
 	uint16_t width;		/* source width in pixels */
 	uint16_t height;	/* source height in pixels */
+	enum suniv_display_color_range color_range; /* RGB bypasses CSC. */
 };
 
 struct suniv_display_stats {
@@ -213,30 +220,14 @@ struct suniv_display_rect {
 };
 
 /**
- * @brief Declare how many framebuffers the producer rotates.
- *
- * The driver does not allocate or otherwise track the framebuffers; the
- * count only selects the suniv_display_wait_presented() fence policy.  With
- * two buffers it waits for one VSYNC after the last present; with three or
- * more it allows count-1 frames in flight.  Call before the first present.
- *
- * @param dev   Display device.
- * @param count Number of buffers the producer rotates (at least 2).
- *
- * @retval 0 Success.
- * @retval -EINVAL dev is NULL or count is below 2.
- * @retval -EBUSY A frame was already presented.
- */
-int suniv_display_set_present_buffers(const struct device *dev, uint8_t count);
-
-/**
- * @brief Present a producer-owned framebuffer without waiting for VSYNC.
+ * @brief Submit a producer-owned framebuffer to LAYER0.
  *
  * Cleans the dirty area from the CPU data cache, programs the DEBE address
- * and starts a manual load.  The driver does not own or validate the buffer;
- * it must cover the panel and stay alive while it can still be scanned.  The
- * call does not wait: the producer must call suniv_display_wait_presented()
- * from the flush-wait callback before reusing the buffer.
+ * and starts the load. The caller owns the buffer and verifies its size.
+ * It must cover the panel and stay alive while it can still be scanned.
+ * DEBE has one pending address regardless of the producer's buffer count.
+ * This call may drain an earlier submission. Wait for the new scanout
+ * with suniv_display_wait_presented() before reusing the previous buffer.
  *
  * @param dev   Display device.
  * @param fb    Framebuffer to present.
@@ -255,9 +246,10 @@ int suniv_display_present_fb(const struct device *dev, const void *fb,
 /**
  * @brief Fence the last presented frame before reusing its buffer.
  *
- * With two framebuffers it waits until one VSYNC passed since the last
- * present.  With three or more it allows count-1 frames in flight.  The wait
- * time is accounted in the driver timing stats.
+ * Wait for a frame boundary after submission and for manual load
+ * completion. On success the previous scan buffer may be reused. The
+ * current buffer must remain intact until the next successful switch.
+ * On failure the previous scan buffer remains owned by the display.
  *
  * @retval 0 The fence passed.
  * @retval -EINVAL dev is NULL.
@@ -286,17 +278,6 @@ const void *suniv_display_last_presented(const struct device *dev);
 const void *suniv_display_get_scan_buffer(const struct device *dev);
 #endif /* CONFIG_DISPLAY_SUNIV_SWAP_STATS */
 
-#if defined(CONFIG_DISPLAY_SUNIV_TEST_HOOKS)
-/**
- * @brief Force the next blocking DEBE load to time out (test only).
- *
- * The following suniv_display_write()/clear()/blanking_off() load is given a
- * zero timeout, exercising the recovery path.  The recovery load itself uses
- * the normal timeout.
- */
-void suniv_display_debug_fail_next_load(const struct device *dev);
-#endif /* CONFIG_DISPLAY_SUNIV_TEST_HOOKS */
-
 /**
  * @brief Present and scale an externally allocated frame through the DEFE.
  *
@@ -307,8 +288,9 @@ void suniv_display_debug_fail_next_load(const struct device *dev);
  * display must already be unblanked.
  *
  * Layer 0 is the primary layer: the stream replaces LAYER0's SDRAM source,
- * so present_fb()/write()/clear() stop the frontend before they touch
- * LAYER0.  Layers 1..3 are overlay layers: LAYER0 keeps scanning its
+ * so a completed present_fb()/write()/clear() switches to SDRAM before
+ * stopping the frontend. Incomplete writes retain the video route.
+ * Layers 1..3 are overlay layers. LAYER0 keeps scanning its
  * framebuffer and the stream is composited above it (pipe 1, priority 1,
  * opaque XRGB8888).  While the stream feeds an overlay layer, presenting
  * LAYER0 frames does not stop it.  A layer that is consuming the stream
@@ -324,14 +306,18 @@ void suniv_display_debug_fail_next_load(const struct device *dev);
  * existing panel-sized framebuffer.  Use suniv_display_present_fb() with a
  * dirty rectangle for that.
  *
+ * Set color_range to SUNIV_DISPLAY_RANGE_FULL for JPEG/MJPEG, or
+ * SUNIV_DISPLAY_RANGE_LIMITED for studio-range video. Both the display
+ * and write-back paths apply the selected matrix. RGB bypasses CSC.
+ *
  * Source formats and plane layout:
  * - SUNIV_DISPLAY_FMT_RGB565: packed rows in plane 0, stride >= width * 2.
  *   The words use the CPU's native byte order, matching the DEBE 1:1 scanout
  *   path.  The DE1.0 frontend has no RGB565 input stage (F1C200s manual
  *   5.2.2), so the driver expands the frame to XRGB8888 in an internal
- *   buffer first.  That costs one CPU pass per frame and needs
- *   CONFIG_HEAP_MEM_POOL_SIZE large enough for width * height * 4 bytes;
- *   -ENOMEM is returned otherwise.
+ *   buffer first. Each slot needs width * height * 4 bytes. Successive
+ *   direct submissions may use two slots to keep the live source intact.
+ *   Insufficient heap returns -ENOMEM without replacing the live source.
  * - SUNIV_DISPLAY_FMT_YUYV: packed rows in plane 0, stride >= width * 2,
  *   even width.  The frontend performs BT.601 YUV-to-RGB in hardware.
  * - SUNIV_DISPLAY_FMT_NV12: semi-planar 4:2:0.  Plane 0 is Y (stride >=
@@ -358,8 +344,8 @@ void suniv_display_debug_fail_next_load(const struct device *dev);
  * from the caller.
  *
  * For layer 0, when the source is RGB565, matches the panel and the
- * destination is the whole panel, the zero-copy DEBE scanout is used and
- * the frontend stays off.
+ * destination is the whole panel, zero-copy requires stride == width * 2.
+ * Padded rows go through the conversion path when DEFE is enabled.
  *
  * @param dev   Display device.
  * @param layer DEBE layer, 0..3.
@@ -408,6 +394,9 @@ int suniv_display_present_scaled(const struct device *dev, uint8_t layer,
  * The driver cleans the source planes and the destination buffer from the
  * data cache as needed; after the call returns, the CPU sees the written
  * pixels.
+ *
+ * The entire destination including tail padding must be disjoint from
+ * every input plane. Cache maintenance failures invalidate the result.
  *
  * @param dev     Display device.
  * @param src     Source frame descriptor (same formats as

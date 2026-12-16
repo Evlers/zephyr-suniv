@@ -13,7 +13,7 @@
  *   COEF_RDY bit (bit 1 is reserved).  This is the "A33-like" variant, so
  *   the coefficient RAM is loaded while COEF_ACCESS_CTRL is set.
  * - EN.BIST_EN (bit 31) resets to 1 and must be 0 when DEFE is used
- *   (manual 5.2.5.1), so the whole register is written as EN only.
+ *   (manual 5.2.5.1), and must be set again to return RAM to the CPU.
  * - HORZPHASE/VERTPHASE (0x110/0x114/0x118 and the CH1 set) and the CH1
  *   size/factor registers (0x200..0x20c) are not described by the F1C200s
  *   manual at all, but they are present in the DE1.0 register map (see the
@@ -61,6 +61,7 @@
 
 /* DEFE registers (F1C200s manual 5.2.4). */
 #define FE_EN			0x000U
+#define FE_EN_BIST_EN		BIT(31)
 #define FE_EN_EN		BIT(0)
 #define FE_FRM_CTRL		0x004U
 #define FE_FRM_COEF_ACCESS	BIT(23)
@@ -104,7 +105,6 @@
 #define FE_INT_STATUS_WB	BIT(7)
 #define FE_STATUS		0x068U
 #define FE_STATUS_WB		BIT(1)
-#define FE_STATUS_FRM_BUSY	BIT(0)
 #define FE_CSC_COEF(n)		(0x070U + 4U * (n))
 #define FE_INSIZE		0x100U
 #define FE_OUTSIZE		0x104U
@@ -215,15 +215,20 @@ static void suniv_fe_load_coef(uintptr_t base, uint32_t horz_off,
 
 void suniv_fe_start(uintptr_t base)
 {
-	/* EN.BIST_EN resets to 1 (CPU owns the frontend RAM); the manual says
-	 * it must be 0 while DEFE is in use.  Writing the whole register also
-	 * clears any leftover FRM_START from an earlier session.  The scaler
-	 * coefficients are selected per frame by suniv_fe_program_frame(). */
 	loaded_horz_off = UINT32_MAX;
 	loaded_vert_off = UINT32_MAX;
 	suniv_fe_write(base, FE_EN, FE_EN_EN);
 	suniv_fe_write(base, FE_FRM_CTRL, 0U);
 }
+
+/* JPEG YCbCr -> RGB, hardware row order G/R/B. Signed Q10 factors
+ * and Q4 offsets, with chroma centered on 128 and no luma pedestal.
+ */
+static const uint32_t suniv_fe_jpeg_yuv2rgb_coef[12] = {
+	1024U, 0x1ea0U, 0x1d25U, 2166U,
+	1024U, 0U,      1436U,   0x34c8U,
+	1024U, 1815U,   0U,      0x31d2U,
+};
 
 static void suniv_fe_program_setup(uintptr_t base,
 					const struct suniv_fe_frame *frame)
@@ -278,10 +283,12 @@ static void suniv_fe_program_setup(uintptr_t base,
 	}
 
 	if (yuv) {
+		const uint32_t *coef = frame->full_range ? suniv_fe_jpeg_yuv2rgb_coef :
+							    suniv_fe_bt601_yuv2rgb_coef;
+
 		suniv_fe_write(base, FE_BYPASS, 0U);
 		for (uint32_t i = 0U; i < 12U; i++) {
-			suniv_fe_write(base, FE_CSC_COEF(i),
-				       suniv_fe_bt601_yuv2rgb_coef[i]);
+			suniv_fe_write(base, FE_CSC_COEF(i), coef[i]);
 		}
 	} else {
 		/* RGB in, RGB out: the CSC engine must be bypassed (manual
@@ -392,35 +399,19 @@ int suniv_fe_program_writeback(uintptr_t base, const struct suniv_fe_frame *fram
 int suniv_fe_wait_writeback(uintptr_t base, uint32_t timeout_ms)
 {
 	int64_t deadline = k_uptime_get() + (int64_t)timeout_ms;
-	bool waited = false;
 
-	for (;;) {
-		uint32_t status = suniv_fe_read(base, FE_STATUS);
-		uint32_t ints = suniv_fe_read(base, FE_INT_STATUS);
-		uint32_t frm = suniv_fe_read(base, FE_FRM_CTRL);
-
-		if ((ints & FE_INT_STATUS_WB) != 0U) {
-			break;
-		}
-		/* Some frames are so small that they finish before the first
-		 * status poll.  Waiting at least one tick and seeing busy/WB
-		 * cleared with WB_EN self-cleared means the frame was
-		 * processed. */
-		if (waited && !(status & FE_STATUS_FRM_BUSY) &&
-		    !(status & FE_STATUS_WB) &&
-		    (frm & FE_FRM_WB_EN) == 0U) {
-			break;
-		}
-
+	/* An idle engine can also mean the transfer never started. WB_END
+	 * is sticky until acknowledged and was cleared before this frame.
+	 */
+	while ((suniv_fe_read(base, FE_INT_STATUS) & FE_INT_STATUS_WB) == 0U ||
+	       (suniv_fe_read(base, FE_STATUS) & FE_STATUS_WB) != 0U) {
 		if (k_uptime_get() >= deadline) {
 			suniv_fe_write(base, FE_INT_EN, 0U);
 			suniv_fe_stop(base);
 			return -ETIMEDOUT;
 		}
 		k_busy_wait(100);
-		waited = true;
 	}
-
 	suniv_fe_write(base, FE_INT_EN, 0U);
 	suniv_fe_write(base, FE_INT_STATUS, FE_INT_STATUS_WB);
 	return 0;
@@ -428,10 +419,12 @@ int suniv_fe_wait_writeback(uintptr_t base, uint32_t timeout_ms)
 
 void suniv_fe_stop(uintptr_t base)
 {
-	/* FRM_START = 0 resets the state machine and data paths; EN = 0 also
-	 * gates the frontend clock (manual 5.2.5.1/5.2.5.2). */
+	/* Stop the data path before giving SRAM back to the CPU. Writing
+	 * zero to FE_EN alone gates the clock but leaves RAM with DEFE.
+	 */
 	suniv_fe_write(base, FE_FRM_CTRL, 0U);
-	suniv_fe_write(base, FE_EN, 0U);
+	suniv_fe_write(base, FE_EN, FE_EN_BIST_EN);
+	(void)suniv_fe_read(base, FE_EN);
 }
 
 int suniv_fe_check(uint32_t api_fmt, uint16_t src_w, uint16_t src_h,
