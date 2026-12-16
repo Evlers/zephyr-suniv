@@ -47,6 +47,8 @@ yet.
 | LRADC | verified | 6-bit ADC |
 | RGB display | verified | DEBE/TCON0, DEFE scale/CSC and writeback |
 | Audio codec | verified | internal DAC/ADC |
+| Video engine (VE) | verified | bring-up: PLL_VE 312 MHz, bus/mod/DRAM gates, reset, SRAM C1, IRQ 34, `VE_VERSION 0x1663`; baseline JPEG decode (4:2:0/4:2:2/4:4:4 to MB32 tiled NV12/NV16) |
+| VE MJPEG streaming | verified | frame boundary scanner, default Huffman tables, corrupt/truncated resync, double-buffered continuous playback example; built-in streams verified on hardware (FAT/SD file playback built, hardware test pending TF card) |
 | Watchdog | verified | 1..16 s |
 | Boot mailbox | verified | `fel`, `bootinfo` |
 | USB device (MUSB) | verified | HS, CDC/MSC/HID |
@@ -62,7 +64,7 @@ These SoC blocks do not have a driver in this repository yet.
 | --- | --- |
 | Display extras | i8080, TV CVBS, DE write-back, de-interlacer |
 | Video input | CSI, CVBS/TVD |
-| Video codec | H.264/MPEG/JPEG |
+| Video codec | H.264 decode front end |
 | Audio extras | I2S/PCM, OWA/S/PDIF |
 | Input | CIR receiver |
 | Other | smart card (RSBTM) |

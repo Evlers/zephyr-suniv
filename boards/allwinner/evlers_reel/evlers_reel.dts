@@ -368,6 +368,10 @@
 	pinctrl-names = "default";
 };
 
+&ve {
+	status = "okay";
+};
+
 &display {
 	status = "okay";
 	pinctrl-0 = <&lcd_pins>;

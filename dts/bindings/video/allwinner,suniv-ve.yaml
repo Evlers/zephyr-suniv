@@ -1,0 +1,56 @@
+# Copyright (c) 2026 Evlers
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Allwinner suniv (F1C100s/F1C200s) video engine (VE).
+
+  The VE at 0x01c0e000 decodes JPEG/MJPEG and H.264 into NV12 frames in the
+  MB32 tile layout.  The driver currently brings the block up (PLL_VE, bus,
+  module and DRAM clock gates, reset, SRAM C1 mapping and the interrupt)
+  and reads VE_VERSION; the decoder front ends are added on top.
+
+  The second register region is the system-control SRAM C1 mapping register
+  (offset 0 at 0x01c00000); the driver writes 0x7fffffff to hand SRAM C1
+  (512 KiB at 0x01d00000) to the VE, matching mainline sunxi_sram.c.
+
+compatible: "allwinner,suniv-ve"
+
+include: base.yaml
+
+properties:
+  reg:
+    required: true
+    description: |
+      VE register window ("ve") and the system-control SRAM C1 mapping
+      register ("sysctrl").
+
+  reg-names:
+    required: true
+    type: string-array
+
+  interrupts:
+    required: true
+
+  clocks:
+    required: true
+    type: phandle-array
+
+  clock-names:
+    required: true
+    type: string-array
+
+  resets:
+    required: true
+    type: phandle-array
+
+  reset-names:
+    required: true
+    type: string-array
+
+  clock-frequency:
+    type: int
+    default: 312000000
+    description: |
+      PLL_VE output rate in Hz.  The PLL range is 30..600 MHz in integer
+      mode (manual 3.2.5.4); 312 MHz is the rate used by the vendor decoder
+      bring-up.

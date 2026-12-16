@@ -142,6 +142,20 @@ config CODEC_SUNIV_INIT_PRIORITY
 
 endif # CODEC_SUNIV
 
+config VIDEO_SUNIV
+	bool "Allwinner suniv video engine (VE)"
+	default y
+	depends on CLOCK_CONTROL
+	depends on RESET
+	depends on DT_HAS_ALLWINNER_SUNIV_VE_ENABLED
+	select CACHE_MANAGEMENT
+	help
+	  Video engine driver.  Programs PLL_VE, enables the bus, module and
+	  DRAM clock gates, toggles the CCU reset, maps SRAM C1 to the VE and
+	  registers IRQ 34. Use suniv_ve_get_info() to query the engine.
+	  The baseline JPEG decoder writes MB32 tiled NV12 or NV16 into
+	  caller memory.
+
 config DISPLAY_SUNIV
 	bool "Allwinner suniv DE1.0 + TCON RGB display"
 	default y

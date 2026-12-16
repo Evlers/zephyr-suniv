@@ -83,6 +83,26 @@
 			status = "okay";
 		};
 
+		/*
+		 * Video engine: JPEG/MJPEG and H.264 decode.  The second
+		 * register region is system-control register 0, which maps
+		 * SRAM C1 (512 KiB at 0x01d00000) between the CPU and the VE.
+		 */
+		ve: video-engine@1c0e000 {
+			compatible = "allwinner,suniv-ve";
+			reg = <0x01c0e000 0x1000>, <0x01c00000 0x4>;
+			reg-names = "ve", "sysctrl";
+			interrupts = <34 0>;
+			interrupt-parent = <&intc>;
+			clocks = <&cctl CLK_BUS_VE>, <&cctl CLK_VE>,
+				 <&cctl CLK_DRAM_VE>, <&cctl CLK_PLL_VE>;
+			clock-names = "bus", "mod", "ram", "ve-pll";
+			resets = <&rctl RST_BUS_VE>;
+			reset-names = "ve";
+			clock-frequency = <312000000>;
+			status = "disabled";
+		};
+
 		pio: pinctrl@1c20800 {
 			compatible = "allwinner,suniv-pinctrl";
 			reg = <0x01c20800 0x400>;

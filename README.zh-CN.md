@@ -45,6 +45,8 @@ Allwinner **suniv** 系列（F1C100s / F1C200s，ARM926EJ-S，ARMv5TEJ）的
 | LRADC | verified | 6-bit ADC |
 | RGB 显示 | verified | DEBE/TCON0，DEFE 缩放/CSC 与写回 |
 | 音频 codec | verified | 内部 DAC/ADC |
+| 视频引擎 (VE) | verified | 已完成 bring-up：PLL_VE 312 MHz、bus/mod/DRAM 时钟门控、复位、SRAM C1、IRQ 34，`VE_VERSION 0x1663`；baseline JPEG 解码（4:2:0/4:2:2/4:4:4 输出 MB32 tiled NV12/NV16） |
+| VE MJPEG 连续播放 | verified | 帧边界扫描、默认 Huffman 表、损坏/截断帧重同步、双缓冲连续播放示例；内置流已上板验证（FAT/SD 文件播放已编译，待插卡实测） |
 | Watchdog | verified | 1..16 s |
 | Boot mailbox | verified | `fel`，`bootinfo` |
 | USB device (MUSB) | verified | HS，CDC/MSC/HID |
@@ -60,7 +62,7 @@ Allwinner **suniv** 系列（F1C100s / F1C200s，ARM926EJ-S，ARMv5TEJ）的
 | --- | --- |
 | 显示扩展 | i8080、TV CVBS、DE 回写 |
 | 视频输入 | CSI、CVBS/TVD |
-| 视频编解码 | H.264/MPEG/JPEG |
+| 视频编解码 | H.264 解码前端 |
 | 音频扩展 | I2S/PCM、OWA/S/PDIF |
 | 输入 | CIR 接收 |
 | 其他 | 智能卡（RSBTM） |
