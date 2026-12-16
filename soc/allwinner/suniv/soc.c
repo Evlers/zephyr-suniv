@@ -8,8 +8,8 @@
  * - INTC is the suniv interrupt controller at 0x01C20400.
  * - The ARM9 has no architectural interrupt controller, so the z_soc_irq_*()
  *   hooks are what arch/arm/core/arm9/isr_wrapper.S calls.
- * - The flat ARMv5 MMU maps the 32 KiB SRAM at 0x00000000 (low vectors and
- *   exception stacks) and the DRAM at 0x80000000.
+ * - The flat ARMv5 MMU maps the DRAM at 0x80000000 as cached; the low SRAM
+ *   window (holding the boot mailbox at 0xB000) stays uncached device memory.
  */
 
 #include <zephyr/kernel.h>
@@ -178,7 +178,10 @@ bool z_soc_irq_is_pending(unsigned int irq)
 
 #if defined(CONFIG_ARMV5_FLAT_MMU)
 static const struct armv5_mmu_region suniv_mmu_regions[] = {
-	ARMV5_MMU_REGION("sram", 0x00000000U, 0x00008000U, ARMV5_MMU_MEM_CACHED),
+	/* Low SRAM holds the uncached boot mailbox at 0xB000 and the SPL/
+	 * Bootloader window; no application data is allocated there.
+	 */
+	ARMV5_MMU_REGION("sram", 0x00000000U, 0x00010000U, ARMV5_MMU_MEM_DEVICE),
 	ARMV5_MMU_REGION("dram", DT_REG_ADDR(DT_NODELABEL(dram)), DT_REG_SIZE(DT_NODELABEL(dram)),
 			 ARMV5_MMU_MEM_CACHED),
 };
