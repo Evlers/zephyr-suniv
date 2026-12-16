@@ -25,7 +25,9 @@
 #define CCU_PLL_CPU_REG     0x000U
 #define CCU_PLL_AUDIO_REG   0x008U
 #define CCU_PLL_VIDEO_REG   0x010U
+#define CCU_PLL_VE_REG      0x018U
 #define CCU_PLL_PERIPH_REG  0x028U
+#define CCU_VE_CLK_REG      0x13cU
 #define CCU_DEBE_CLK_REG    0x104U
 #define CCU_DEFE_CLK_REG    0x10cU
 #define CCU_TCON_CLK_REG    0x118U
@@ -101,6 +103,25 @@ static uint32_t ccu_cctl_pll_video_rate(uint32_t base)
 	uint32_t m = FIELD_GET(GENMASK(3, 0), reg) + 1U;
 
 	return (uint32_t)ALLWINNER_CCU_HOSC_RATE * n / m;
+}
+
+/*
+ * PLL_VE: integer mode (bit 24) gives 24 MHz * N / M; the fractional mode
+ * (bit 24 clear) has two fixed outputs selected by FRAC_CLK_OUT (bit 25),
+ * per manual 3.2.5.4.
+ */
+static uint32_t ccu_cctl_pll_ve_rate(uint32_t base)
+{
+	uint32_t reg = sys_read32(base + CCU_PLL_VE_REG);
+
+	if ((reg & BIT(24)) != 0U) {
+		uint32_t n = FIELD_GET(GENMASK(14, 8), reg) + 1U;
+		uint32_t m = FIELD_GET(GENMASK(3, 0), reg) + 1U;
+
+		return (uint32_t)ALLWINNER_CCU_HOSC_RATE * n / m;
+	}
+
+	return (reg & BIT(25)) != 0U ? 297000000U : 270000000U;
 }
 
 static int ccu_cctl_set_pll(uint32_t base, uint32_t reg_off, uint32_t rate,
@@ -367,6 +388,10 @@ static int ccu_cctl_get_rate(const struct device *dev,
 		*rate = ccu_cctl_pll_video_rate(config->bases[base_idx]);
 		return 0;
 	}
+	if (reg == CCU_PLL_VE_REG || reg == CCU_VE_CLK_REG) {
+		*rate = ccu_cctl_pll_ve_rate(config->bases[base_idx]);
+		return 0;
+	}
 	if (reg == CCU_DEBE_CLK_REG || reg == CCU_DEFE_CLK_REG) {
 		uint32_t base = config->bases[base_idx];
 		uint32_t value = sys_read32(base + reg);
@@ -405,7 +430,7 @@ static int ccu_cctl_set_rate(const struct device *dev,
 	if (reg == CCU_PLL_AUDIO_REG) {
 		return ccu_cctl_set_pll(config->bases[base_idx], reg, hz, true);
 	}
-	if (reg == CCU_PLL_VIDEO_REG) {
+	if (reg == CCU_PLL_VIDEO_REG || reg == CCU_PLL_VE_REG) {
 		return ccu_cctl_set_pll(config->bases[base_idx], reg, hz, false);
 	}
 	if (reg == CCU_DEBE_CLK_REG || reg == CCU_DEFE_CLK_REG) {
