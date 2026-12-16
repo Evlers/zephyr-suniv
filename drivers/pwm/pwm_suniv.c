@@ -100,7 +100,10 @@ static int suniv_pwm_set_cycles(const struct device *dev, uint32_t channel,
 		return -ENOTSUP;
 	}
 
-	if (period_cycles <= 0x10000U) {
+	/* PERIOD stores count-1, DUTY stores the actual count. A rounded
+	 * full-duty value of 65536 would wrap to zero. Pick another divider.
+	 */
+	if (period_cycles <= 0x10000U && pulse_cycles <= PWM_DTY_MASK) {
 		period_count = period_cycles;
 	} else {
 		for (uint32_t i = 0U; i < ARRAY_SIZE(suniv_pwm_prescaler_table); i++) {
@@ -111,7 +114,9 @@ static int suniv_pwm_set_cycles(const struct device *dev, uint32_t channel,
 			}
 			count = DIV_ROUND_UP((uint64_t)period_cycles,
 					     suniv_pwm_prescaler_table[i]);
-			if (count <= 0x10000U) {
+			if (count <= 0x10000U &&
+			    (count * pulse_cycles + period_cycles / 2U) / period_cycles <=
+				    PWM_DTY_MASK) {
 				prescaler = suniv_pwm_prescaler_table[i];
 				prescaler_code = i;
 				break;
