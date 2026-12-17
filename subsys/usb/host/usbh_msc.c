@@ -44,6 +44,8 @@ LOG_MODULE_REGISTER(usbh_msc, CONFIG_USBH_MSC_LOG_LEVEL);
 #define SCSI_CMD_READ_CAPACITY10	0x25U
 #define SCSI_CMD_READ10			0x28U
 
+#define MSC_MAX_BYTES	MIN(CONFIG_USBH_MSC_MAX_XFER, CONFIG_UHC_BUF_POOL_SIZE)
+
 #define MSC_READY_RETRIES		20U
 #define MSC_READY_RETRY_MS		100U
 
@@ -64,22 +66,24 @@ struct bot_csw {
 	uint8_t status;
 } __packed;
 
-struct msc_xfer_ctx {
-	struct k_sem sem;
-	uint8_t *in_buf;
-	size_t in_len;
-	size_t got;
-	int err;
+BUILD_ASSERT(sizeof(struct bot_cbw) == BOT_CBW_LEN);
+BUILD_ASSERT(sizeof(struct bot_csw) == BOT_CSW_LEN);
+
+/* The USBH callback can run after a timeout and even after removal. Each
+ * request owns its buffer until both the waiter and callback let go.
+ */
+struct msc_request {
+	struct k_sem done;
+	atomic_t refs;
 };
 
+K_MEM_SLAB_DEFINE_STATIC_TYPE(msc_requests, struct msc_request, CONFIG_UHC_XFER_COUNT);
+
 struct usbh_msc_data {
-	struct k_mutex lock;
 	struct usb_device *udev;
 	uint8_t iface;
 	uint8_t ep_in;
 	uint8_t ep_out;
-	uint16_t mps_in;
-	uint16_t mps_out;
 	uint32_t block_count;
 	uint32_t block_size;
 	uint32_t tag;
@@ -87,111 +91,113 @@ struct usbh_msc_data {
 	char vendor[9];
 	char product[17];
 	char revision[5];
-	bool ready;
-	struct msc_xfer_ctx xfer_ctx;
+	atomic_t ready;
+	uint32_t media_id;
+	bool recovery_pending;
 };
 
 static struct usbh_msc_data msc;
+static K_MUTEX_DEFINE(msc_lock);
+
+static void msc_request_put(struct uhc_transfer *xfer)
+{
+	struct msc_request *req = xfer->priv;
+
+	if (atomic_dec(&req->refs) == 1) {
+		net_buf_unref(xfer->buf);
+		uhc_xfer_unref(xfer);
+		k_mem_slab_free(&msc_requests, req);
+	}
+}
 
 static int msc_xfer_cb(struct usb_device *const udev,
 		       struct uhc_transfer *const xfer)
 {
-	struct msc_xfer_ctx *ctx = xfer->priv;
+	struct msc_request *req = xfer->priv;
 
-	ctx->err = xfer->err;
-	ctx->got = 0U;
-
-	if (xfer->err == 0 && ctx->in_buf != NULL && xfer->buf != NULL) {
-		ctx->got = MIN(xfer->buf->len, ctx->in_len);
-		memcpy(ctx->in_buf, xfer->buf->data, ctx->got);
-	}
-
-	usbh_xfer_buf_free(udev, xfer->buf);
-	(void)uhc_xfer_unref(xfer);
-	k_sem_give(&ctx->sem);
-
+	ARG_UNUSED(udev);
+	k_sem_give(&req->done);
+	msc_request_put(xfer);
 	return 0;
 }
 
-static int msc_bulk(uint8_t ep, const void *out, void *in, size_t len,
-		    bool dir_in)
+/* Called with msc_lock held. Never publish a caller buffer to the callback. */
+static int msc_bulk(uint8_t ep, void *data, size_t len, size_t *actual)
 {
+	struct msc_request *req;
 	struct uhc_transfer *xfer;
-	struct net_buf *buf;
+	bool in = USB_EP_DIR_IS_IN(ep);
 	int ret;
 
-	if (msc.udev == NULL) {
-		return -ENODEV;
+	if (k_mem_slab_alloc(&msc_requests, (void **)&req, K_NO_WAIT) != 0) {
+		return -ENOMEM;
 	}
 
-	xfer = usbh_xfer_alloc(msc.udev, ep, msc_xfer_cb, &msc.xfer_ctx);
+	xfer = usbh_xfer_alloc(msc.udev, ep, msc_xfer_cb, req);
 	if (xfer == NULL) {
+		k_mem_slab_free(&msc_requests, req);
 		return -ENOMEM;
 	}
 
-	buf = usbh_xfer_buf_alloc(msc.udev, len);
-	if (buf == NULL) {
-		(void)uhc_xfer_unref(xfer);
+	xfer->buf = usbh_xfer_buf_alloc(msc.udev, len);
+	if (xfer->buf == NULL) {
+		uhc_xfer_unref(xfer);
+		k_mem_slab_free(&msc_requests, req);
 		return -ENOMEM;
 	}
-
-	xfer->buf = buf;
-
-	if (!dir_in && len > 0U) {
-		net_buf_add_mem(buf, out, len);
+	if (!in) {
+		net_buf_add_mem(xfer->buf, data, len);
 	}
 
-	msc.xfer_ctx.in_buf = dir_in ? in : NULL;
-	msc.xfer_ctx.in_len = dir_in ? len : 0U;
-	msc.xfer_ctx.got = 0U;
-	msc.xfer_ctx.err = 0;
-	k_sem_reset(&msc.xfer_ctx.sem);
-
+	k_sem_init(&req->done, 0, 1);
+	atomic_set(&req->refs, 2);
 	ret = usbh_xfer_enqueue(msc.udev, xfer);
 	if (ret != 0) {
-		usbh_xfer_buf_free(msc.udev, xfer->buf);
-		(void)uhc_xfer_unref(xfer);
-		return ret;
+		/* A rejected enqueue cannot deliver a callback. */
+		msc_request_put(xfer);
+	} else if (k_sem_take(&req->done, K_SECONDS(5)) != 0) {
+		(void)usbh_xfer_dequeue(msc.udev, xfer);
+		ret = -ETIMEDOUT;
+	} else {
+		ret = xfer->err;
+		if (ret == 0 && in) {
+			if (xfer->buf->len > len) {
+				ret = -EOVERFLOW;
+			} else {
+				*actual = xfer->buf->len;
+				memcpy(data, xfer->buf->data, *actual);
+			}
+		}
 	}
 
-	/*
-	 * The UHC driver completes the transfer before enqueue returns, so the
-	 * completion event is already queued. Wait for the host stack thread to
-	 * run the callback and release the transfer.
-	 */
-	if (k_sem_take(&msc.xfer_ctx.sem, K_MSEC(5000)) != 0) {
-		LOG_ERR("bulk transfer timeout");
-		return -ETIMEDOUT;
-	}
+	msc_request_put(xfer);
+	return ret;
+}
 
-	if (msc.xfer_ctx.err != 0) {
-		return msc.xfer_ctx.err;
-	}
+/* Bulk-Only Transport reset recovery, in the order required by BOT 5.3.4. */
+static int msc_recover_locked(void)
+{
+	int ret;
 
-	if (dir_in && msc.xfer_ctx.got != len) {
-		return -EIO;
+	msc.recovery_pending = true;
+	ret = usbh_req_setup(msc.udev, 0x21U, 0xffU, 0U, msc.iface, 0U, NULL);
+	if (ret == 0) {
+		ret = usbh_req_clear_sfs_halt(msc.udev, msc.ep_in);
 	}
-
-	return 0;
+	if (ret == 0) {
+		ret = usbh_req_clear_sfs_halt(msc.udev, msc.ep_out);
+	}
+	msc.recovery_pending = (ret != 0);
+	return ret;
 }
 
 int usbh_msc_bot_reset(void)
 {
 	int ret;
 
-	if (!msc.ready) {
-		return -ENODEV;
-	}
-
-	k_mutex_lock(&msc.lock, K_FOREVER);
-
-	/* Bulk-Only Mass Storage Reset: OUT, class, interface. */
-	ret = usbh_req_setup(msc.udev, 0x21U, 0xffU, 0U, msc.iface, 0U, NULL);
-	msc.tag = 0U;
-	k_msleep(10);
-
-	k_mutex_unlock(&msc.lock);
-
+	k_mutex_lock(&msc_lock, K_FOREVER);
+	ret = atomic_get(&msc.ready) ? msc_recover_locked() : -ENODEV;
+	k_mutex_unlock(&msc_lock);
 	return ret;
 }
 
@@ -207,53 +213,75 @@ static int msc_bot_cmd(const uint8_t *cb, uint8_t cb_len, bool dir_in,
 	};
 	struct bot_csw csw;
 	uint32_t tag = ++msc.tag;
+	size_t received = 0U;
+	size_t csw_len = 0U;
+	uint32_t residue;
 	int ret;
+
+	if (msc.recovery_pending) {
+		ret = msc_recover_locked();
+		if (ret != 0) {
+			return ret;
+		}
+	}
 
 	memcpy(cbw.cb, cb, cb_len);
 	cbw.tag = sys_cpu_to_le32(tag);
 
-	ret = msc_bulk(msc.ep_out, &cbw, NULL, sizeof(cbw), false);
+	ret = msc_bulk(msc.ep_out, &cbw, sizeof(cbw), NULL);
 	if (ret != 0) {
 		goto reset;
 	}
 
 	if (data_len > 0U) {
-		ret = msc_bulk(dir_in ? msc.ep_in : msc.ep_out,
-			       dir_in ? NULL : data,
-			       dir_in ? data : NULL, data_len, dir_in);
+		ret = msc_bulk(msc.ep_in, data, data_len, &received);
+		if (ret == -EPIPE) {
+			/* A data stall may precede a valid command-failed CSW. */
+			ret = usbh_req_clear_sfs_halt(msc.udev, msc.ep_in);
+		}
 		if (ret != 0) {
 			goto reset;
 		}
 	}
 
-	ret = msc_bulk(msc.ep_in, NULL, &csw, sizeof(csw), true);
+	ret = msc_bulk(msc.ep_in, &csw, sizeof(csw), &csw_len);
+	if (ret == -EPIPE) {
+		ret = usbh_req_clear_sfs_halt(msc.udev, msc.ep_in);
+		if (ret == 0) {
+			ret = msc_bulk(msc.ep_in, &csw, sizeof(csw), &csw_len);
+		}
+	}
 	if (ret != 0) {
 		goto reset;
 	}
 
-	if (sys_le32_to_cpu(csw.signature) != BOT_CSW_SIGNATURE ||
-	    sys_le32_to_cpu(csw.tag) != tag) {
-		LOG_ERR("invalid CSW signature/tag");
+	if (csw_len != sizeof(csw) ||
+	    sys_le32_to_cpu(csw.signature) != BOT_CSW_SIGNATURE ||
+	    sys_le32_to_cpu(csw.tag) != tag || csw.status > 1U) {
+		ret = -EPROTO;
 		goto reset;
 	}
 
-	if (csw.status == 2U) {
-		LOG_ERR("BOT phase error");
+	residue = sys_le32_to_cpu(csw.residue);
+	if (residue > data_len) {
+		ret = -EPROTO;
 		goto reset;
 	}
-
 	if (csw.status == 1U) {
-		LOG_WRN("SCSI command %02x failed, residue %u", cb[0],
-			sys_le32_to_cpu(csw.residue));
 		return -EIO;
 	}
 
-	return 0;
+	/* Every supported command has a fixed response length. */
+	return received == data_len && residue == 0U ? 0 : -EIO;
 
 reset:
-	LOG_ERR("SCSI command %02x failed: %d", cb[0], ret);
-	(void)usbh_req_setup(msc.udev, 0x21U, 0xffU, 0U, msc.iface, 0U, NULL);
-	msc.tag = 0U;
+	if (ret != -ENODEV && ret != -ECONNRESET) {
+		int recovery = msc_recover_locked();
+
+		if (recovery != 0) {
+			LOG_WRN("BOT recovery failed: %d", recovery);
+		}
+	}
 	return ret;
 }
 
@@ -304,6 +332,10 @@ static int msc_read_capacity(void)
 	last_lba = sys_get_be32(&data[0]);
 	block_size = sys_get_be32(&data[4]);
 
+	/* READ CAPACITY(10) uses all ones to request READ CAPACITY(16). */
+	if (last_lba == UINT32_MAX || block_size > MSC_MAX_BYTES) {
+		return -ENOTSUP;
+	}
 	if (block_size == 0U) {
 		return -EIO;
 	}
@@ -318,39 +350,71 @@ static int msc_read_capacity(void)
 	return 0;
 }
 
-static int msc_find_endpoints(struct usb_device *const udev)
+static int msc_find_endpoints(struct usb_device *udev,
+			      const struct usb_if_descriptor *iface)
 {
+	const struct usb_cfg_descriptor *cfg = udev->cfg_desc;
+	const uint8_t *end = (const uint8_t *)cfg + cfg->wTotalLength;
+	const uint8_t *p = (const uint8_t *)iface + iface->bLength;
+
 	msc.ep_in = 0U;
 	msc.ep_out = 0U;
 
-	for (uint8_t i = 1U; i < 16U; i++) {
-		struct usb_host_ep *in = &udev->ep_in[i];
-		struct usb_host_ep *out = &udev->ep_out[i];
+	/* The device-wide endpoint table may include unrelated interfaces. */
+	while (p < end) {
+		const struct usb_desc_header *hdr = (const void *)p;
+		const struct usb_ep_descriptor *ep = (const void *)p;
+		uint8_t addr;
+		uint8_t index;
+		uint16_t mps;
 
-		if (in->desc != NULL && msc.ep_in == 0U &&
-		    (in->desc->bmAttributes & USB_EP_TRANSFER_TYPE_MASK) ==
-			    USB_EP_TYPE_BULK) {
-			msc.ep_in = in->desc->bEndpointAddress;
-			msc.mps_in = sys_get_le16((uint8_t *)&in->desc->wMaxPacketSize);
+		if ((size_t)(end - p) < sizeof(*hdr) || hdr->bLength < sizeof(*hdr) ||
+		    hdr->bLength > end - p) {
+			return -EINVAL;
+		}
+		if (hdr->bDescriptorType == USB_DESC_INTERFACE) {
+			break;
+		}
+		p += hdr->bLength;
+		if (hdr->bDescriptorType != USB_DESC_ENDPOINT) {
+			continue;
+		}
+		if (hdr->bLength < sizeof(*ep)) {
+			return -EINVAL;
+		}
+		if ((ep->bmAttributes & USB_EP_TRANSFER_TYPE_MASK) != USB_EP_TYPE_BULK) {
+			continue;
 		}
 
-		if (out->desc != NULL && msc.ep_out == 0U &&
-		    (out->desc->bmAttributes & USB_EP_TRANSFER_TYPE_MASK) ==
-			    USB_EP_TYPE_BULK) {
-			msc.ep_out = out->desc->bEndpointAddress;
-			msc.mps_out = sys_get_le16((uint8_t *)&out->desc->wMaxPacketSize);
+		addr = ep->bEndpointAddress;
+		index = USB_EP_GET_IDX(addr);
+		mps = ep->wMaxPacketSize;
+		if (index == 0U || index > 15U) {
+			return -EINVAL;
+		}
+		if (udev->speed == USB_SPEED_SPEED_HS) {
+			if (mps != 512U) {
+				return -ENOTSUP;
+			}
+		} else if (udev->speed != USB_SPEED_SPEED_FS || mps < 8U || mps > 64U ||
+			   !is_power_of_two(mps)) {
+			return -ENOTSUP;
+		}
+
+		if (USB_EP_DIR_IS_IN(addr)) {
+			if (msc.ep_in != 0U || udev->ep_in[index].desc != ep) {
+				return -EINVAL;
+			}
+			msc.ep_in = addr;
+		} else {
+			if (msc.ep_out != 0U || udev->ep_out[index].desc != ep) {
+				return -EINVAL;
+			}
+			msc.ep_out = addr;
 		}
 	}
 
-	if (msc.ep_in == 0U || msc.ep_out == 0U) {
-		LOG_ERR("bulk IN/OUT endpoints not found");
-		return -ENOTSUP;
-	}
-
-	LOG_INF("bulk endpoints IN 0x%02x (%u) OUT 0x%02x (%u)", msc.ep_in,
-		msc.mps_in, msc.ep_out, msc.mps_out);
-
-	return 0;
+	return msc.ep_in != 0U && msc.ep_out != 0U ? 0 : -ENOTSUP;
 }
 
 static int msc_probe(struct usbh_class_data *const c_data,
@@ -361,17 +425,18 @@ static int msc_probe(struct usbh_class_data *const c_data,
 
 	ARG_UNUSED(c_data);
 
-	if (ifd == NULL || ifd->bInterfaceClass != USB_BCC_MASS_STORAGE ||
+	if (ifd == NULL || ifd->bLength < sizeof(*ifd) || ifd->bAlternateSetting != 0U ||
+	    ifd->bInterfaceClass != USB_BCC_MASS_STORAGE ||
 	    ifd->bInterfaceSubClass != 0x06U ||
 	    ifd->bInterfaceProtocol != 0x50U) {
 		return -ENOTSUP;
 	}
 
-	if (msc.ready) {
+	k_mutex_lock(&msc_lock, K_FOREVER);
+	if (msc.udev != NULL) {
+		k_mutex_unlock(&msc_lock);
 		return -EBUSY;
 	}
-
-	k_mutex_lock(&msc.lock, K_FOREVER);
 
 	msc.udev = udev;
 	msc.iface = iface;
@@ -379,17 +444,19 @@ static int msc_probe(struct usbh_class_data *const c_data,
 	msc.block_count = 0U;
 	msc.block_size = 0U;
 
-	ret = msc_find_endpoints(udev);
+	ret = msc_find_endpoints(udev, ifd);
 	if (ret != 0) {
 		goto out;
 	}
 
-	(void)usbh_req_setup(udev, 0x21U, 0xffU, 0U, iface, 0U, NULL);
-	msc.tag = 0U;
+	msc.recovery_pending = false;
 
 	for (uint32_t i = 0U; i < MSC_READY_RETRIES; i++) {
 		ret = msc_test_unit_ready();
 		if (ret == 0) {
+			break;
+		}
+		if (ret == -ENODEV || ret == -ECONNRESET || ret == -ETIMEDOUT) {
 			break;
 		}
 		k_msleep(MSC_READY_RETRY_MS);
@@ -410,13 +477,16 @@ static int msc_probe(struct usbh_class_data *const c_data,
 		goto out;
 	}
 
-	msc.ready = true;
+	if (++msc.media_id == 0U) {
+		msc.media_id++;
+	}
+	atomic_set(&msc.ready, 1);
 
 out:
 	if (ret != 0) {
 		msc.udev = NULL;
 	}
-	k_mutex_unlock(&msc.lock);
+	k_mutex_unlock(&msc_lock);
 
 	return ret;
 }
@@ -425,12 +495,12 @@ static int msc_removed(struct usbh_class_data *const c_data)
 {
 	ARG_UNUSED(c_data);
 
-	k_mutex_lock(&msc.lock, K_FOREVER);
-	msc.ready = false;
+	k_mutex_lock(&msc_lock, K_FOREVER);
+	atomic_clear(&msc.ready);
 	msc.udev = NULL;
 	msc.block_count = 0U;
 	msc.block_size = 0U;
-	k_mutex_unlock(&msc.lock);
+	k_mutex_unlock(&msc_lock);
 
 	LOG_INF("mass storage device removed");
 
@@ -439,47 +509,62 @@ static int msc_removed(struct usbh_class_data *const c_data)
 
 bool usbh_msc_ready(void)
 {
-	return msc.ready;
+	return atomic_get(&msc.ready) != 0;
 }
 
 int usbh_msc_get_info(struct usbh_msc_info *info)
 {
-	if (!msc.ready) {
-		return -ENODEV;
+	if (info == NULL) {
+		return -EINVAL;
 	}
 
-	k_mutex_lock(&msc.lock, K_FOREVER);
+	k_mutex_lock(&msc_lock, K_FOREVER);
+	if (!atomic_get(&msc.ready)) {
+		k_mutex_unlock(&msc_lock);
+		return -ENODEV;
+	}
+	info->media_id = msc.media_id;
 	info->block_count = msc.block_count;
 	info->block_size = msc.block_size;
 	info->lun = msc.lun;
-	info->ready = msc.ready;
+	info->ready = true;
 	memcpy(info->vendor, msc.vendor, sizeof(info->vendor));
 	memcpy(info->product, msc.product, sizeof(info->product));
 	memcpy(info->revision, msc.revision, sizeof(info->revision));
-	k_mutex_unlock(&msc.lock);
+	k_mutex_unlock(&msc_lock);
 
 	return 0;
 }
 
-int usbh_msc_read_blocks(uint32_t lba, void *buf, uint32_t count)
+static int msc_read(uint32_t media_id, uint32_t lba, void *buf, size_t capacity,
+		    uint32_t count)
 {
 	uint32_t block_size;
 	uint32_t max_blocks;
 	uint8_t *dst = buf;
 	int ret = 0;
 
-	if (!msc.ready) {
-		return -ENODEV;
-	}
-
 	if (buf == NULL || count == 0U) {
 		return -EINVAL;
 	}
 
-	k_mutex_lock(&msc.lock, K_FOREVER);
+	k_mutex_lock(&msc_lock, K_FOREVER);
 
 	block_size = msc.block_size;
-	max_blocks = MAX(1U, CONFIG_USBH_MSC_MAX_XFER / block_size);
+	if (!atomic_get(&msc.ready) || block_size == 0U ||
+	    (media_id != 0U && media_id != msc.media_id)) {
+		ret = -ENODEV;
+		goto out;
+	}
+	if (count > capacity / block_size) {
+		ret = -EMSGSIZE;
+		goto out;
+	}
+	max_blocks = MIN(UINT16_MAX, MSC_MAX_BYTES / block_size);
+	if (max_blocks == 0U) {
+		ret = -ENOTSUP;
+		goto out;
+	}
 
 	if (lba >= msc.block_count || count > msc.block_count - lba) {
 		ret = -EINVAL;
@@ -506,18 +591,30 @@ int usbh_msc_read_blocks(uint32_t lba, void *buf, uint32_t count)
 	}
 
 out:
-	k_mutex_unlock(&msc.lock);
+	k_mutex_unlock(&msc_lock);
 
 	return ret;
+}
+
+int usbh_msc_read_blocks(uint32_t lba, void *buf, uint32_t count)
+{
+	return msc_read(0U, lba, buf, SIZE_MAX, count);
+}
+
+int usbh_msc_read_blocks_checked(uint32_t media_id, uint32_t lba, void *buf,
+				 size_t capacity, uint32_t count)
+{
+	if (media_id == 0U) {
+		return -ENODEV;
+	}
+	return msc_read(media_id, lba, buf, capacity, count);
 }
 
 static int msc_init(struct usbh_class_data *const c_data)
 {
 	ARG_UNUSED(c_data);
 
-	k_mutex_init(&msc.lock);
-	k_sem_init(&msc.xfer_ctx.sem, 0, 1);
-	msc.ready = false;
+	atomic_clear(&msc.ready);
 	msc.udev = NULL;
 
 	return 0;

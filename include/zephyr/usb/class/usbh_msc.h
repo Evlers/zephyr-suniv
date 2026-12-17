@@ -10,6 +10,7 @@
 #define ZEPHYR_INCLUDE_USB_CLASS_USBH_MSC_H_
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /**
@@ -43,6 +44,8 @@ struct usbh_msc_info {
 	char revision[5];
 	/** True while the device is bound and initialized. */
 	bool ready;
+	/** Nonzero identifier for this attachment, invalid after unplug. */
+	uint32_t media_id;
 };
 
 /**
@@ -80,6 +83,23 @@ int usbh_msc_get_info(struct usbh_msc_info *info);
  * @retval -ETIMEDOUT Transfer timed out.
  */
 int usbh_msc_read_blocks(uint32_t lba, void *buf, uint32_t count);
+
+/**
+ * @brief Read from the attachment returned by usbh_msc_get_info().
+ *
+ * The attachment and byte capacity are checked under the same lock as
+ * READ(10). Prefer this API for hot-pluggable media and fixed buffers.
+ *
+ * @param media_id Nonzero attachment identifier from usbh_msc_info.
+ * @param lba First logical block.
+ * @param buf Destination buffer.
+ * @param capacity Available bytes at buf.
+ * @param count Number of logical blocks.
+ * @return 0 on success, -ENODEV on removal or replacement, -EMSGSIZE
+ *         for insufficient capacity, or another negative error.
+ */
+int usbh_msc_read_blocks_checked(uint32_t media_id, uint32_t lba, void *buf,
+				 size_t capacity, uint32_t count);
 
 /**
  * @brief Reset the mass storage bulk-only transport.

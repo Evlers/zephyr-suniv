@@ -1,5 +1,9 @@
 if SOC_SERIES_SUNIV
 
+# uhc_xfer_return() posts completion events without blocking.
+config USBH_MAX_UHC_MSG
+	default UHC_XFER_COUNT if UHC_MUSB_SUNIV
+
 config NUM_IRQS
 	default 64
 

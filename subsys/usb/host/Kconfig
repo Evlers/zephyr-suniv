@@ -20,9 +20,18 @@ config USBH_MSC_MAX_XFER
 	default 4096
 	range 512 16384
 	help
-	  Large block reads are split into commands of at most this size. It
-	  must not exceed CONFIG_UHC_BUF_POOL_SIZE because each transfer uses
-	  one UHC request buffer.
+	  Reads are split on block boundaries and limited by both this setting
+	  and UHC_BUF_POOL_SIZE. Provide room for the data buffer and any
+	  concurrently allocated USB requests.
+
+config USBH_MSC_DISK
+	bool "Expose the USB host mass storage class as a disk"
+	depends on DISK_ACCESS
+	help
+	  Register the bound mass storage device as disk "USB" through the
+	  Zephyr disk access API so a file system can mount it. The disk is
+	  read-only: writes and erase requests return -EROFS. Only 512-byte
+	  logical sectors are accepted.
 
 module = USBH_MSC
 module-str = usbh msc

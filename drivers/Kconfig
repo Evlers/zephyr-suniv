@@ -665,11 +665,15 @@ config UHC_MUSB_SUNIV
 	  shares the controller, PHY and IRQ with the device-mode driver, so
 	  UDC_MUSB_SUNIV must be disabled when this option is enabled (a
 	  bidirectional Kconfig dependency would form a loop). The driver uses
-	  PIO transfers and
-	  implements the Zephyr UHC API; the root port is forced into the
-	  A-device role because the ID pin is not wired on the MangoPi R3.
+	  interrupt-driven PIO through the Zephyr UHC API. The root port
+	  is forced into the A-device role on boards without a USB ID pin.
 
 if UHC_MUSB_SUNIV
+
+config UHC_MUSB_SUNIV_STACK_SIZE
+	int "MUSB host transfer thread stack size"
+	default 2048
+	range 1024 16384
 
 config UHC_MUSB_SUNIV_SESSION_WATCHDOG
 	bool "Periodic host session watchdog"
