@@ -108,9 +108,15 @@ int suniv_usb_phy_acquire(const struct device *dev, enum suniv_usb_phy_role role
 	/* Reset the PHY so a pull-up left enabled by the BROM FEL code
 	 * produces a real disconnect before the application reconnects.
 	 */
-	(void)reset_line_assert_dt(&cfg->reset);
+	ret = reset_line_assert_dt(&cfg->reset);
+	if (ret != 0) {
+		goto out;
+	}
 	k_msleep(10);
-	(void)reset_line_deassert_dt(&cfg->reset);
+	ret = reset_line_deassert_dt(&cfg->reset);
+	if (ret != 0) {
+		goto out;
+	}
 	k_msleep(1);
 
 	/* Hand the USB FIFO RAM to the OTG controller before it is enabled. */
@@ -145,7 +151,7 @@ int suniv_usb_phy_acquire(const struct device *dev, enum suniv_usb_phy_role role
 
 	iscr = sys_read32(cfg->regs + PHY_ISCR);
 	iscr &= ~(ISCR_CHANGE_FLAGS | ISCR_FORCE_VBUS_MASK);
-	iscr |= (0x2U << 12);
+	iscr |= ISCR_FORCE_VBUS_LOW;
 	sys_write32(iscr, cfg->regs + PHY_ISCR);
 
 	iscr = sys_read32(cfg->regs + PHY_ISCR);
@@ -195,11 +201,13 @@ int suniv_usb_phy_connect(const struct device *dev)
 	 * application device instead of keeping the FEL device.
 	 */
 	if ((iscr & ISCR_DPDM_PULLUP_EN) != 0U) {
-		sys_write32(iscr & ~ISCR_DPDM_PULLUP_EN, cfg->regs + PHY_ISCR);
+		sys_write32(iscr & ~(ISCR_CHANGE_FLAGS | ISCR_DPDM_PULLUP_EN),
+			    cfg->regs + PHY_ISCR);
 		k_msleep(10);
 		iscr = sys_read32(cfg->regs + PHY_ISCR);
 	}
 
+	iscr &= ~ISCR_CHANGE_FLAGS;
 	iscr |= ISCR_DPDM_PULLUP_EN;
 	sys_write32(iscr, cfg->regs + PHY_ISCR);
 
@@ -217,9 +225,9 @@ void suniv_usb_phy_disconnect(const struct device *dev)
 
 	k_mutex_lock(&data->lock, K_FOREVER);
 
-	if (data->in_use) {
+	if (data->in_use && data->role == SUNIV_USB_PHY_DEVICE) {
 		iscr = sys_read32(cfg->regs + PHY_ISCR);
-		iscr &= ~ISCR_DPDM_PULLUP_EN;
+		iscr &= ~(ISCR_CHANGE_FLAGS | ISCR_DPDM_PULLUP_EN);
 		sys_write32(iscr, cfg->regs + PHY_ISCR);
 	}
 
@@ -281,7 +289,9 @@ void suniv_usb_phy_set_squelch_detect(const struct device *dev, bool enabled)
 	 * and 2 disables it. Linux's sunxi MUSB glue uses this sequence around
 	 * the root-port reset.
 	 */
-	usb_phy_write(cfg->regs, PHY_SQUELCH_DETECT, enabled ? 0U : 2U, 2);
+	if (data->in_use && data->role == SUNIV_USB_PHY_HOST) {
+		usb_phy_write(cfg->regs, PHY_SQUELCH_DETECT, enabled ? 0U : 2U, 2);
+	}
 
 	k_mutex_unlock(&data->lock);
 }
@@ -332,6 +342,7 @@ static int usb_phy_suniv_init(const struct device *dev)
 	ret = reset_line_deassert_dt(&cfg->reset);
 	if (ret != 0) {
 		LOG_ERR("cannot release USB PHY reset: %d", ret);
+		(void)clock_control_off(cfg->clock_dev, cfg->clock_id);
 		return ret;
 	}
 
