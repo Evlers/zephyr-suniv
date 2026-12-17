@@ -198,10 +198,52 @@ static inline void codec_update(const struct device *dev, uint32_t off,
 	codec_reg_write(dev, off, reg);
 }
 
-static int codec_clear_errors(const struct device *dev);
-static void codec_collect_fifo_errors(const struct device *dev);
-static void codec_clear_tx_status(const struct device *dev);
-static void codec_clear_rx_status(const struct device *dev);
+static void codec_clear_tx_status(const struct device *dev)
+{
+	codec_reg_write(dev, AC_DAC_FIFOS,
+			DAC_FIFOS_TXE_INT | DAC_FIFOS_TXU_INT | DAC_FIFOS_TXO_INT);
+}
+
+static void codec_clear_rx_status(const struct device *dev)
+{
+	codec_reg_write(dev, AC_ADC_FIFOS, ADC_FIFOS_RXA_INT | ADC_FIFOS_RXO_INT);
+}
+
+/*
+ * FIFO faults are sticky and may recur at the sample rate while a DMA
+ * block is being rearmed. Collect them under the codec lock on DMA service
+ * and before stopping DMA, without generating a separate interrupt per fault.
+ */
+static void codec_collect_fifo_errors(const struct device *dev)
+{
+	struct suniv_codec_data *data = dev->data;
+	uint32_t dac = codec_read(dev, AC_DAC_FIFOS);
+	uint32_t adc = codec_read(dev, AC_ADC_FIFOS);
+
+	if ((dac & (DAC_FIFOS_TXU_INT | DAC_FIFOS_TXO_INT)) != 0U) {
+		codec_reg_write(dev, AC_DAC_FIFOS,
+			    dac & (DAC_FIFOS_TXU_INT | DAC_FIFOS_TXO_INT));
+		if ((dac & DAC_FIFOS_TXU_INT) != 0U) {
+			data->tx_underruns++;
+			data->tx_errors++;
+		}
+		if ((dac & DAC_FIFOS_TXO_INT) != 0U) {
+			data->tx_overruns++;
+			data->tx_errors++;
+		}
+	}
+	if (data->rx_running && (adc & ADC_FIFOS_RXO_INT) != 0U) {
+		if (!data->rx_overrun_latched) {
+			data->rx_overruns++;
+			data->rx_errors++;
+		}
+		codec_reg_write(dev, AC_ADC_FIFOS, ADC_FIFOS_RXO_INT);
+		/* A flag that survives its W1C write still represents the same event. */
+		data->rx_overrun_latched = (codec_read(dev, AC_ADC_FIFOS) & ADC_FIFOS_RXO_INT) != 0U;
+	} else {
+		data->rx_overrun_latched = false;
+	}
+}
 
 static uint8_t codec_fs_code(uint32_t rate)
 {
@@ -921,17 +963,6 @@ static int codec_apply_properties(const struct device *dev)
 	return 0;
 }
 
-static void codec_clear_tx_status(const struct device *dev)
-{
-	codec_reg_write(dev, AC_DAC_FIFOS,
-			DAC_FIFOS_TXE_INT | DAC_FIFOS_TXU_INT | DAC_FIFOS_TXO_INT);
-}
-
-static void codec_clear_rx_status(const struct device *dev)
-{
-	codec_reg_write(dev, AC_ADC_FIFOS, ADC_FIFOS_RXA_INT | ADC_FIFOS_RXO_INT);
-}
-
 static int codec_clear_errors(const struct device *dev)
 {
 	codec_clear_tx_status(dev);
@@ -952,42 +983,6 @@ static int codec_register_done_callback(const struct device *dev,
 	data->rx_done = rx_cb;
 	data->rx_done_user_data = rx_user;
 	return 0;
-}
-
-/*
- * FIFO faults are sticky and may recur at the sample rate while a DMA
- * block is being rearmed. Collect them under the codec lock on DMA service
- * and before stopping DMA, without generating a separate interrupt per fault.
- */
-static void codec_collect_fifo_errors(const struct device *dev)
-{
-	struct suniv_codec_data *data = dev->data;
-	uint32_t dac = codec_read(dev, AC_DAC_FIFOS);
-	uint32_t adc = codec_read(dev, AC_ADC_FIFOS);
-
-	if ((dac & (DAC_FIFOS_TXU_INT | DAC_FIFOS_TXO_INT)) != 0U) {
-		codec_reg_write(dev, AC_DAC_FIFOS,
-			    dac & (DAC_FIFOS_TXU_INT | DAC_FIFOS_TXO_INT));
-		if ((dac & DAC_FIFOS_TXU_INT) != 0U) {
-			data->tx_underruns++;
-			data->tx_errors++;
-		}
-		if ((dac & DAC_FIFOS_TXO_INT) != 0U) {
-			data->tx_overruns++;
-			data->tx_errors++;
-		}
-	}
-	if (data->rx_running && (adc & ADC_FIFOS_RXO_INT) != 0U) {
-		if (!data->rx_overrun_latched) {
-			data->rx_overruns++;
-			data->rx_errors++;
-		}
-		codec_reg_write(dev, AC_ADC_FIFOS, ADC_FIFOS_RXO_INT);
-		/* A flag that survives its W1C write still represents the same event. */
-		data->rx_overrun_latched = (codec_read(dev, AC_ADC_FIFOS) & ADC_FIFOS_RXO_INT) != 0U;
-	} else {
-		data->rx_overrun_latched = false;
-	}
 }
 
 int suniv_codec_get_stats(const struct device *dev, struct suniv_codec_stats *stats)
