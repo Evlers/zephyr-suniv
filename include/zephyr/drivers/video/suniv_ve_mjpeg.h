@@ -84,6 +84,27 @@ struct suniv_ve_mjpeg_scan_result {
 	uint32_t frame_len;
 };
 
+/** Incremental scanner. Zero-initialize before the first chunk or after seeking. */
+struct suniv_ve_mjpeg_scanner {
+	size_t pos;
+	bool in_entropy;
+	bool resume_entropy;
+	bool saw_sof;
+	bool saw_sos;
+};
+
+/**
+ * @brief Continue a scan without rescanning earlier entropy data.
+ *
+ * Apply the discard count exactly as for suniv_ve_mjpeg_scan_frame().
+ * After NEED_MORE, keep the remaining bytes unchanged and append the
+ * next chunk with the same frame limit. All other results reset the
+ * scanner. No pointers into the buffer are retained.
+ */
+int suniv_ve_mjpeg_scan_update(struct suniv_ve_mjpeg_scanner *scanner,
+			       const uint8_t *data, size_t len, size_t max_frame_len,
+			       bool eof, struct suniv_ve_mjpeg_scan_result *result);
+
 /**
  * @brief Scan a buffered MJPEG byte stream for the next complete JPEG frame.
  *

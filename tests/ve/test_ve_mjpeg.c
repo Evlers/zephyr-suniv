@@ -62,6 +62,7 @@ static uint32_t find_marker(const uint8_t *data, size_t len, uint8_t marker)
 static void run_scanner(const uint8_t *stream, size_t len, size_t chunk_size,
 			size_t max_frame_len, struct scan_run *run)
 {
+	struct suniv_ve_mjpeg_scanner scanner = {0};
 	uint8_t *buf = calloc(1, max_frame_len);
 	size_t have = 0U;
 	size_t pos = 0U;
@@ -105,6 +106,14 @@ static void run_scanner(const uint8_t *stream, size_t len, size_t chunk_size,
 		int ret = suniv_ve_mjpeg_scan_frame(buf, have, max_frame_len, eof,
 						    &res);
 
+		struct suniv_ve_mjpeg_scan_result step;
+		int rc = suniv_ve_mjpeg_scan_update(&scanner, buf, have, max_frame_len,
+						   eof, &step);
+
+		CHECK(rc == 0 && ret == 0 && res.status == step.status &&
+		      res.offset == step.offset && res.discard == step.discard &&
+		      res.frame_len == step.frame_len && res.error == step.error,
+		      "incremental scan differs at byte %zu (chunk %zu)", pos, chunk_size);
 		CHECK(ret == 0, "scan returned %d", ret);
 		if (ret != 0) {
 			break;

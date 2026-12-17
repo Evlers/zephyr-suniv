@@ -17,6 +17,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #include <zephyr/drivers/video/suniv_ve_mjpeg.h>
 
@@ -113,16 +114,16 @@ static void finish_frame(uint32_t soi, size_t end,
 	result->frame_len = (uint32_t)(end - (size_t)soi);
 }
 
-int suniv_ve_mjpeg_scan_frame(const uint8_t *data, size_t len,
-			      size_t max_frame_len, bool eof,
-			      struct suniv_ve_mjpeg_scan_result *result)
+static int scan_buffer(struct suniv_ve_mjpeg_scanner *scanner,
+		       const uint8_t *data, size_t len, size_t max_frame_len,
+		       bool eof, struct suniv_ve_mjpeg_scan_result *result)
 {
 	uint32_t soi;
 	size_t p;
-	bool in_entropy = false;
-	bool resume_entropy = false;
-	bool saw_sof = false;
-	bool saw_sos = false;
+	bool in_entropy = scanner->in_entropy;
+	bool resume_entropy = scanner->resume_entropy;
+	bool saw_sof = scanner->saw_sof;
+	bool saw_sos = scanner->saw_sos;
 
 	if (result == NULL || data == NULL || max_frame_len < 4U ||
 	    max_frame_len > UINT32_MAX || len > UINT32_MAX) {
@@ -141,7 +142,7 @@ int suniv_ve_mjpeg_scan_frame(const uint8_t *data, size_t len,
 		return 0;
 	}
 
-	soi = find_soi(data, len, 0U);
+	soi = scanner->pos != 0U ? 0U : find_soi(data, len, 0U);
 	if (soi == UINT32_MAX) {
 		size_t keep = 0U;
 
@@ -153,7 +154,7 @@ int suniv_ve_mjpeg_scan_frame(const uint8_t *data, size_t len,
 		return 0;
 	}
 
-	p = (size_t)soi + 2U;
+	p = scanner->pos != 0U ? scanner->pos : (size_t)soi + 2U;
 
 	for (;;) {
 		if (p - (size_t)soi > max_frame_len) {
@@ -161,6 +162,26 @@ int suniv_ve_mjpeg_scan_frame(const uint8_t *data, size_t len,
 				     SUNIV_VE_MJPEG_ERR_TOO_LARGE, result);
 			return 0;
 		}
+		/* Skip plain entropy in bulk, bounded by the current frame.
+		 * Leave marker parsing (including a split FF) to the same
+		 * state machine used by a single-buffer scan.
+		 */
+		if (in_entropy && p < len && p - soi < max_frame_len) {
+			size_t limit = max_frame_len - (p - soi);
+			size_t n = len - p < limit ? len - p : limit;
+			const uint8_t *ff = memchr(data + p, 0xff, n);
+
+			p = ff != NULL ? (size_t)(ff - data) : p + n;
+		}
+
+		/* Only checkpoint between markers. A partial length or payload
+		 * restarts at its marker, never inside an APP thumbnail.
+		 */
+		scanner->pos = p - soi;
+		scanner->in_entropy = in_entropy;
+		scanner->resume_entropy = resume_entropy;
+		scanner->saw_sof = saw_sof;
+		scanner->saw_sos = saw_sos;
 		if (p >= len) {
 			finish_incomplete(data, len, soi, p, max_frame_len, eof,
 					  result);
@@ -334,4 +355,33 @@ int suniv_ve_mjpeg_scan_frame(const uint8_t *data, size_t len,
 			}
 		}
 	}
+}
+
+int suniv_ve_mjpeg_scan_update(struct suniv_ve_mjpeg_scanner *scanner,
+			       const uint8_t *data, size_t len, size_t max_frame_len,
+			       bool eof, struct suniv_ve_mjpeg_scan_result *result)
+{
+	int ret;
+
+	if (scanner == NULL) {
+		return -EINVAL;
+	}
+	if (scanner->pos > len || scanner->pos > max_frame_len) {
+		ret = -EINVAL;
+	} else {
+		ret = scan_buffer(scanner, data, len, max_frame_len, eof, result);
+	}
+	if (ret != 0 || result->status != SUNIV_VE_MJPEG_SCAN_NEED_MORE) {
+		*scanner = (struct suniv_ve_mjpeg_scanner){0};
+	}
+	return ret;
+}
+
+int suniv_ve_mjpeg_scan_frame(const uint8_t *data, size_t len,
+			      size_t max_frame_len, bool eof,
+			      struct suniv_ve_mjpeg_scan_result *result)
+{
+	struct suniv_ve_mjpeg_scanner scanner = {0};
+
+	return suniv_ve_mjpeg_scan_update(&scanner, data, len, max_frame_len, eof, result);
 }
