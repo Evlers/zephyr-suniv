@@ -1,3 +1,3 @@
 # SPDX-License-Identifier: Apache-2.0
 
-add_subdirectory(suniv)
+add_subdirectory_ifdef(CONFIG_SOC_SERIES_SUNIV suniv)
