@@ -24,253 +24,9 @@
 
 #define DT_DRV_COMPAT allwinner_suniv_musb
 
-#include <zephyr/device.h>
-#include <zephyr/devicetree.h>
-#include <zephyr/drivers/clock_control.h>
-#include <zephyr/drivers/reset.h>
-#include <zephyr/drivers/usb/udc.h>
-#include <zephyr/drivers/usb/usb_phy_suniv.h>
-#include <zephyr/irq.h>
-#include <zephyr/kernel.h>
-#include <zephyr/logging/log.h>
-#include <zephyr/sys/byteorder.h>
-#include <zephyr/sys/sys_io.h>
-#include <zephyr/sys/util.h>
-#include <zephyr/usb/usb_ch9.h>
-
-#include "udc_common.h"
+#include "udc_musb_suniv.h"
 
 LOG_MODULE_REGISTER(udc_musb_suniv, CONFIG_UDC_MUSB_SUNIV_LOG_LEVEL);
-
-#define MUSB_NUM_EPS		4U
-#define MUSB_EP0_MPS		64U
-#define MUSB_FIFO_ALIGN		8U
-
-/* Global registers. */
-#define MUSB_POWER		0x40U
-#define MUSB_DEVCTL		0x41U
-#define MUSB_EPIDX		0x42U
-#define MUSB_VEND0		0x43U
-#define MUSB_TXIS		0x44U
-#define MUSB_RXIS		0x46U
-#define MUSB_TXIE		0x48U
-#define MUSB_RXIE		0x4aU
-#define MUSB_IS			0x4cU
-#define MUSB_IE			0x50U
-#define MUSB_FADDR		0x98U
-
-/* Indexed endpoint registers, selected through EPIDX. */
-#define MUSB_TXMAXP		0x80U
-#define MUSB_TXCSRL		0x82U
-#define MUSB_TXCSRH		0x83U
-#define MUSB_RXMAXP		0x84U
-#define MUSB_RXCSRL		0x86U
-#define MUSB_RXCSRH		0x87U
-#define MUSB_RXCOUNT		0x88U
-#define MUSB_TXFIFOSZ		0x90U
-#define MUSB_RXFIFOSZ		0x94U
-#define MUSB_TXFIFOADD		0x92U
-#define MUSB_RXFIFOADD		0x96U
-
-#define MUSB_FIFO(ep)		(0x00U + 4U * (ep))
-
-/* POWER */
-#define MUSB_POWER_SOFTCONN	BIT(6)
-#define MUSB_POWER_HSENAB	BIT(5)
-#define MUSB_POWER_HSMODE	BIT(4)
-#define MUSB_POWER_RESUME	BIT(2)
-
-/* DEVCTL */
-#define MUSB_DEVCTL_FSDEV	BIT(6)
-#define MUSB_DEVCTL_SESSION	BIT(0)
-
-/* Interrupt status/enable */
-#define MUSB_INTR_SUSPEND	BIT(0)
-#define MUSB_INTR_RESUME	BIT(1)
-#define MUSB_INTR_RESET		BIT(2)
-#define MUSB_INTR_SOF		BIT(3)
-
-/* EP0 control status (CSRL0). */
-#define MUSB_CSRL0_RXRDY	BIT(0)
-#define MUSB_CSRL0_TXRDY	BIT(1)
-#define MUSB_CSRL0_STALLED	BIT(2)
-#define MUSB_CSRL0_DATAEND	BIT(3)
-#define MUSB_CSRL0_SETEND	BIT(4)
-#define MUSB_CSRL0_SENDSTALL	BIT(5)
-#define MUSB_CSRL0_RXRDYC	BIT(6)
-#define MUSB_CSRL0_SETENDC	BIT(7)
-
-/* Non-control TX endpoint (TXCSRL1). */
-#define MUSB_TXCSRL1_TXRDY	BIT(0)
-#define MUSB_TXCSRL1_FIFONE	BIT(1)
-#define MUSB_TXCSRL1_UNDRN	BIT(2)
-#define MUSB_TXCSRL1_FLUSH	BIT(3)
-#define MUSB_TXCSRL1_STALL	BIT(4)
-#define MUSB_TXCSRL1_STALLED	BIT(5)
-#define MUSB_TXCSRL1_CLRDT	BIT(6)
-
-/* Non-control RX endpoint (RXCSRL1). */
-#define MUSB_RXCSRL1_RXRDY	BIT(0)
-#define MUSB_RXCSRL1_FULL	BIT(1)
-#define MUSB_RXCSRL1_OVER	BIT(2)
-#define MUSB_RXCSRL1_FLUSH	BIT(3)
-#define MUSB_RXCSRL1_STALL	BIT(5)
-#define MUSB_RXCSRL1_STALLED	BIT(6)
-#define MUSB_RXCSRL1_CLRDT	BIT(7)
-
-#define MUSB_RXCSRH1_ISO	BIT(6)
-#define MUSB_RXCSRH1_DISNYET	BIT(4)
-
-#define MUSB_TXCSRH1_MODE	BIT(5)
-
-#define MUSB_FIFO_MIN_SIZE	MUSB_EP0_MPS
-#define MUSB_FIFO_MAX_MPS	1024U
-
-enum musb_ep0_state {
-	MUSB_EP0_SETUP,
-	MUSB_EP0_IN_DATA,
-	MUSB_EP0_OUT_DATA,
-	MUSB_EP0_STATUS_IN,
-	MUSB_EP0_STATUS_OUT,
-};
-
-enum musb_msg_type {
-	MUSB_MSG_RESET,
-	MUSB_MSG_SUSPEND,
-	MUSB_MSG_RESUME,
-	MUSB_MSG_EP0,
-	MUSB_MSG_TX,
-	MUSB_MSG_RX,
-};
-
-struct musb_msg {
-	uint8_t type;
-	uint8_t ep;
-};
-
-struct udc_musb_config {
-	mem_addr_t base;
-	uint32_t irqn;
-	const struct device *clock_dev;
-	clock_control_subsys_t clock_id;
-	struct reset_dt_spec reset;
-	const struct device *phy;
-	struct udc_ep_config *in_eps;
-	struct udc_ep_config *out_eps;
-	k_thread_stack_t *thread_stack;
-	size_t thread_stack_size;
-};
-
-struct udc_musb_data {
-	struct k_msgq msgq;
-	char msgq_buf[16U * sizeof(struct musb_msg)];
-	struct k_thread thread;
-	uint8_t setup[8];
-	uint8_t ep0_state;
-	bool ep0_in_busy;
-	bool ep0_status_pending;
-	bool ep0_data_pending;
-	bool set_address_pending;
-	uint8_t pending_address;
-	uint16_t fifo_next;
-	uint16_t fifo_alloc[2][MUSB_NUM_EPS];
-	uint16_t fifo_size[2][MUSB_NUM_EPS];
-};
-
-static inline void musb_select_ep(mem_addr_t base, uint8_t ep)
-{
-	sys_write8(ep, base + MUSB_EPIDX);
-}
-
-static void musb_write_packet(mem_addr_t base, uint8_t ep, const uint8_t *buf, size_t len)
-{
-	mem_addr_t fifo = base + MUSB_FIFO(ep);
-
-	if (((uintptr_t)buf & 0x3U) == 0U) {
-		while (len >= 4U) {
-			sys_write32(sys_get_le32(buf), fifo);
-			buf += 4;
-			len -= 4;
-		}
-	}
-
-	while (len-- > 0U) {
-		sys_write8(*buf++, fifo);
-	}
-}
-
-static void musb_read_packet(mem_addr_t base, uint8_t ep, uint8_t *buf, size_t len)
-{
-	mem_addr_t fifo = base + MUSB_FIFO(ep);
-
-	if (((uintptr_t)buf & 0x3U) == 0U) {
-		while (len >= 4U) {
-			sys_put_le32(sys_read32(fifo), buf);
-			buf += 4;
-			len -= 4;
-		}
-	}
-
-	while (len-- > 0U) {
-		*buf++ = sys_read8(fifo);
-	}
-}
-
-static void musb_discard_packet(mem_addr_t base, uint8_t ep, size_t len)
-{
-	mem_addr_t fifo = base + MUSB_FIFO(ep);
-
-	while (len-- > 0U) {
-		(void)sys_read8(fifo);
-	}
-}
-
-static uint8_t musb_fifo_size_code(uint16_t size)
-{
-	uint8_t code = 0U;
-	uint16_t unit = MUSB_FIFO_ALIGN;
-
-	while (unit < size) {
-		unit <<= 1;
-		code++;
-	}
-
-	return MIN(code, 0x0fU);
-}
-
-static uint16_t musb_fifo_round_up(uint16_t mps)
-{
-	uint16_t size = MUSB_FIFO_ALIGN;
-
-	while (size < mps && size < MUSB_FIFO_MAX_MPS) {
-		size <<= 1;
-	}
-
-	return MAX(size, MUSB_FIFO_MIN_SIZE);
-}
-
-static void musb_fifo_reset(struct udc_musb_data *priv)
-{
-	priv->fifo_next = MUSB_EP0_MPS;
-
-	for (uint8_t dir = 0U; dir < 2U; dir++) {
-		for (uint8_t idx = 0U; idx < MUSB_NUM_EPS; idx++) {
-			priv->fifo_alloc[dir][idx] = 0xffffU;
-			priv->fifo_size[dir][idx] = 0U;
-		}
-	}
-}
-
-static void musb_ep0_fifo_config(mem_addr_t base)
-{
-	uint8_t code = musb_fifo_size_code(MUSB_EP0_MPS);
-
-	musb_select_ep(base, 0);
-	sys_write8(code, base + MUSB_TXFIFOSZ);
-	sys_write16(0, base + MUSB_TXFIFOADD);
-	sys_write8(code, base + MUSB_RXFIFOSZ);
-	sys_write16(0, base + MUSB_RXFIFOADD);
-}
 
 static void musb_core_init(const struct device *dev)
 {
@@ -304,469 +60,6 @@ static void musb_core_init(const struct device *dev)
 		sys_read8(base + 0x79));
 }
 
-static struct udc_ep_config *musb_ep_cfg(const struct device *dev, uint8_t ep)
-{
-	return udc_get_ep_cfg(dev, ep);
-}
-
-static void musb_ep_flush(const struct device *dev, uint8_t ep)
-{
-	const struct udc_musb_config *cfg = dev->config;
-	uint8_t idx = USB_EP_GET_IDX(ep);
-
-	musb_select_ep(cfg->base, idx);
-
-	if (USB_EP_DIR_IS_IN(ep)) {
-		if (idx == 0U) {
-			sys_write8(MUSB_CSRL0_RXRDYC, cfg->base + MUSB_TXCSRL);
-		} else {
-			uint8_t csr = sys_read8(cfg->base + MUSB_TXCSRL);
-
-			sys_write8(csr | MUSB_TXCSRL1_FLUSH | MUSB_TXCSRL1_CLRDT,
-				   cfg->base + MUSB_TXCSRL);
-		}
-	} else {
-		if (idx == 0U) {
-			sys_write8(MUSB_CSRL0_RXRDYC, cfg->base + MUSB_TXCSRL);
-		} else {
-			uint8_t csr = sys_read8(cfg->base + MUSB_RXCSRL);
-
-			sys_write8(csr | MUSB_RXCSRL1_FLUSH | MUSB_RXCSRL1_CLRDT,
-				   cfg->base + MUSB_RXCSRL);
-		}
-	}
-}
-
-static void musb_ep0_decode_setup(struct udc_musb_data *priv)
-{
-	uint8_t bm_request_type = priv->setup[0];
-	uint8_t b_request = priv->setup[1];
-	uint16_t w_length = sys_get_le16(&priv->setup[6]);
-
-	if ((bm_request_type & BIT(7)) != 0U) {
-		priv->ep0_state = (w_length != 0U) ? MUSB_EP0_IN_DATA :
-						    MUSB_EP0_STATUS_IN;
-	} else {
-		priv->ep0_state = (w_length != 0U) ? MUSB_EP0_OUT_DATA :
-						    MUSB_EP0_STATUS_IN;
-	}
-
-	priv->ep0_status_pending = false;
-	priv->ep0_data_pending = false;
-	priv->set_address_pending = false;
-
-	if (b_request == USB_SREQ_SET_ADDRESS) {
-		priv->pending_address = priv->setup[2] & 0x7fU;
-		priv->set_address_pending = true;
-	}
-}
-
-static void musb_ep0_start_tx(const struct device *dev, struct net_buf *buf)
-{
-	const struct udc_musb_config *cfg = dev->config;
-	struct udc_musb_data *priv = udc_get_private(dev);
-	size_t len = MIN(buf->len, MUSB_EP0_MPS);
-	uint8_t csr = MUSB_CSRL0_TXRDY;
-	bool zlp = udc_ep_buf_has_zlp(buf);
-
-	musb_select_ep(cfg->base, 0);
-
-	if (len > 0U) {
-		musb_write_packet(cfg->base, 0, buf->data, len);
-		buf->data += len;
-		buf->len -= len;
-	}
-
-	if (buf->len == 0U) {
-		if (zlp && len > 0U) {
-			/* Last data packet; the ZLP follows and carries
-			 * DATAEND.
-			 */
-			priv->ep0_state = MUSB_EP0_IN_DATA;
-		} else {
-			if (zlp) {
-				udc_ep_buf_clear_zlp(buf);
-			}
-			csr |= MUSB_CSRL0_DATAEND;
-			priv->ep0_state = MUSB_EP0_STATUS_OUT;
-			priv->ep0_data_pending = true;
-		}
-	} else {
-		priv->ep0_state = MUSB_EP0_IN_DATA;
-	}
-
-	sys_write8(csr, cfg->base + MUSB_TXCSRL);
-	priv->ep0_in_busy = true;
-
-	LOG_DBG("EP0 TX len %u state %u zlp %u", len, priv->ep0_state, zlp);
-}
-
-static void musb_ep0_tx_done(const struct device *dev)
-{
-	const struct udc_musb_config *cfg = dev->config;
-	struct udc_musb_data *priv = udc_get_private(dev);
-	struct udc_ep_config *in_cfg = musb_ep_cfg(dev, USB_CONTROL_EP_IN);
-	struct net_buf *buf = udc_buf_peek(in_cfg);
-
-	if (buf == NULL) {
-		priv->ep0_in_busy = false;
-		return;
-	}
-
-	if (buf->len > 0U) {
-		musb_ep0_start_tx(dev, buf);
-		return;
-	}
-
-	if (udc_ep_buf_has_zlp(buf)) {
-		udc_ep_buf_clear_zlp(buf);
-		sys_write8(MUSB_CSRL0_TXRDY | MUSB_CSRL0_DATAEND,
-			   cfg->base + MUSB_TXCSRL);
-		priv->ep0_state = MUSB_EP0_STATUS_OUT;
-		priv->ep0_data_pending = true;
-		return;
-	}
-
-	/* The final packet should have carried DATAEND. Complete the buffer
-	 * here instead of leaving it stuck if it did not.
-	 */
-	buf = udc_buf_get(in_cfg);
-	priv->ep0_in_busy = false;
-	priv->ep0_state = MUSB_EP0_SETUP;
-	(void)udc_submit_ep_event(dev, buf, 0);
-}
-
-static void musb_ep0_status_in_start(const struct device *dev)
-{
-	const struct udc_musb_config *cfg = dev->config;
-	struct udc_musb_data *priv = udc_get_private(dev);
-
-	musb_select_ep(cfg->base, 0);
-
-	/* The MUSB core completes the status stage when DATAEND is set;
-	 * TXPKTRDY is not used for this zero-length status packet.
-	 */
-	sys_write8(MUSB_CSRL0_RXRDYC | MUSB_CSRL0_DATAEND,
-		   cfg->base + MUSB_TXCSRL);
-	priv->ep0_state = MUSB_EP0_STATUS_IN;
-	priv->ep0_status_pending = true;
-	priv->ep0_in_busy = false;
-
-	LOG_DBG("EP0 status IN start");
-}
-
-static void musb_ep0_complete_status_in(const struct device *dev)
-{
-	const struct udc_musb_config *cfg = dev->config;
-	struct udc_musb_data *priv = udc_get_private(dev);
-	struct udc_ep_config *in_cfg = musb_ep_cfg(dev, USB_CONTROL_EP_IN);
-	struct net_buf *buf;
-
-	/* Apply SET_ADDRESS at the end of the status stage, as required by
-	 * USB 2.0. The stack applies it again when it sees the completion.
-	 */
-	if (priv->set_address_pending) {
-		sys_write8(priv->pending_address, cfg->base + MUSB_FADDR);
-		priv->set_address_pending = false;
-		LOG_DBG("address %u applied", priv->pending_address);
-	}
-
-	buf = udc_buf_get(in_cfg);
-	priv->ep0_status_pending = false;
-	priv->ep0_in_busy = false;
-	priv->ep0_state = MUSB_EP0_SETUP;
-
-	if (buf != NULL) {
-		(void)udc_submit_ep_event(dev, buf, 0);
-	}
-}
-
-static void musb_ep0_complete_data_in(const struct device *dev)
-{
-	struct udc_musb_data *priv = udc_get_private(dev);
-	struct udc_ep_config *in_cfg = musb_ep_cfg(dev, USB_CONTROL_EP_IN);
-	struct net_buf *buf = udc_buf_get(in_cfg);
-
-	priv->ep0_data_pending = false;
-	priv->ep0_in_busy = false;
-	priv->ep0_state = MUSB_EP0_SETUP;
-
-	if (buf != NULL) {
-		(void)udc_submit_ep_event(dev, buf, 0);
-	}
-}
-
-static void musb_ep0_rx(const struct device *dev)
-{
-	const struct udc_musb_config *cfg = dev->config;
-	struct udc_musb_data *priv = udc_get_private(dev);
-	struct udc_ep_config *out_cfg = musb_ep_cfg(dev, USB_CONTROL_EP_OUT);
-	struct net_buf *buf;
-	uint16_t count;
-	size_t room;
-	size_t len;
-
-	count = sys_read16(cfg->base + MUSB_RXCOUNT);
-
-	if (priv->ep0_state == MUSB_EP0_SETUP) {
-		if (count == 8U) {
-			musb_read_packet(cfg->base, 0, priv->setup, 8);
-			musb_ep0_decode_setup(priv);
-
-			/* For a no-data request the status IN must service the
-			 * pending SETUP packet; leave RXRDY set until the stack
-			 * queues the status buffer and writes RXRDYC|DATAEND.
-			 */
-			if (priv->ep0_state != MUSB_EP0_STATUS_IN) {
-				sys_write8(MUSB_CSRL0_RXRDYC,
-					   cfg->base + MUSB_TXCSRL);
-			}
-
-			priv->ep0_in_busy = false;
-			LOG_DBG("SETUP %02x %02x %04x %04x %04x", priv->setup[0],
-				priv->setup[1], sys_get_le16(&priv->setup[2]),
-				sys_get_le16(&priv->setup[4]),
-				sys_get_le16(&priv->setup[6]));
-			udc_setup_received(dev, priv->setup);
-		} else {
-			musb_discard_packet(cfg->base, 0, count);
-			sys_write8(MUSB_CSRL0_RXRDYC, cfg->base + MUSB_TXCSRL);
-		}
-
-		return;
-	}
-
-	if (priv->ep0_state == MUSB_EP0_OUT_DATA) {
-		buf = udc_buf_peek(out_cfg);
-		if (buf == NULL || !udc_get_buf_info(buf)->data) {
-			/* Leave RXRDY set so the endpoint NAKs until the
-			 * stack queues the data OUT buffer.
-			 */
-			return;
-		}
-
-		room = net_buf_tailroom(buf);
-		len = MIN(count, room);
-		musb_read_packet(cfg->base, 0, net_buf_tail(buf), len);
-		net_buf_add(buf, len);
-
-		if (count < MUSB_EP0_MPS || len < count ||
-		    buf->len >= buf->size) {
-			/* Keep RXRDY pending: the status IN writes
-			 * RXRDYC|DATAEND and services this last OUT packet.
-			 */
-			buf = udc_buf_get(out_cfg);
-			priv->ep0_state = MUSB_EP0_STATUS_IN;
-			(void)udc_submit_ep_event(dev, buf, 0);
-		} else {
-			sys_write8(MUSB_CSRL0_RXRDYC, cfg->base + MUSB_TXCSRL);
-		}
-
-		return;
-	}
-
-	if (priv->ep0_state == MUSB_EP0_STATUS_IN) {
-		/* The pending packet is the SETUP/last OUT packet that the
-		 * status stage will service; leave RXRDY set.
-		 */
-		return;
-	}
-
-	/* Unexpected OUT packet in the IN/status states: discard it. */
-	musb_discard_packet(cfg->base, 0, count);
-	sys_write8(MUSB_CSRL0_RXRDYC, cfg->base + MUSB_TXCSRL);
-}
-
-static void musb_ep0_irq(const struct device *dev)
-{
-	const struct udc_musb_config *cfg = dev->config;
-	struct udc_musb_data *priv = udc_get_private(dev);
-	uint8_t csr0;
-
-	musb_select_ep(cfg->base, 0);
-	csr0 = sys_read8(cfg->base + MUSB_TXCSRL);
-
-	LOG_DBG("EP0 irq csr0 %02x state %u busy %u", csr0,
-		priv->ep0_state, priv->ep0_in_busy);
-
-	/* While DATAEND is set the core is still completing the status
-	 * stage. Linux MUSB does not process any other event in this state.
-	 */
-	if ((csr0 & MUSB_CSRL0_DATAEND) != 0U) {
-		return;
-	}
-
-	if ((csr0 & MUSB_CSRL0_STALLED) != 0U) {
-		sys_write8(csr0 & ~MUSB_CSRL0_STALLED, cfg->base + MUSB_TXCSRL);
-		priv->ep0_state = MUSB_EP0_SETUP;
-		priv->ep0_in_busy = false;
-		priv->ep0_status_pending = false;
-		priv->ep0_data_pending = false;
-		priv->set_address_pending = false;
-		csr0 = sys_read8(cfg->base + MUSB_TXCSRL);
-	}
-
-	if ((csr0 & MUSB_CSRL0_SETEND) != 0U) {
-		/* A new SETUP ended the data stage before it completed. The
-		 * stack cancels the obsolete buffer when it gets the setup.
-		 */
-		sys_write8(MUSB_CSRL0_SETENDC, cfg->base + MUSB_TXCSRL);
-		priv->ep0_state = MUSB_EP0_SETUP;
-		priv->ep0_in_busy = false;
-		priv->ep0_status_pending = false;
-		priv->ep0_data_pending = false;
-		priv->set_address_pending = false;
-		csr0 = sys_read8(cfg->base + MUSB_TXCSRL);
-	}
-
-	if (priv->ep0_status_pending) {
-		musb_ep0_complete_status_in(dev);
-		csr0 = sys_read8(cfg->base + MUSB_TXCSRL);
-		if ((csr0 & MUSB_CSRL0_DATAEND) != 0U) {
-			return;
-		}
-	}
-
-	if (priv->ep0_data_pending) {
-		musb_ep0_complete_data_in(dev);
-		csr0 = sys_read8(cfg->base + MUSB_TXCSRL);
-		if ((csr0 & MUSB_CSRL0_DATAEND) != 0U) {
-			return;
-		}
-	}
-
-	if ((csr0 & MUSB_CSRL0_RXRDY) != 0U) {
-		musb_ep0_rx(dev);
-	}
-
-	if (priv->ep0_state == MUSB_EP0_IN_DATA && priv->ep0_in_busy) {
-		csr0 = sys_read8(cfg->base + MUSB_TXCSRL);
-		if ((csr0 & MUSB_CSRL0_TXRDY) == 0U) {
-			musb_ep0_tx_done(dev);
-		}
-	}
-}
-
-static void musb_ep_tx_start(const struct device *dev, struct udc_ep_config *ep_cfg)
-{
-	const struct udc_musb_config *cfg = dev->config;
-	struct net_buf *buf = udc_buf_peek(ep_cfg);
-	uint8_t idx = USB_EP_GET_IDX(ep_cfg->addr);
-	size_t len;
-
-	if (buf == NULL) {
-		return;
-	}
-
-	len = MIN(buf->len, udc_mps_ep_size(ep_cfg));
-	musb_select_ep(cfg->base, idx);
-
-	if (len > 0U) {
-		musb_write_packet(cfg->base, idx, buf->data, len);
-		buf->data += len;
-		buf->len -= len;
-	}
-
-	sys_write8(MUSB_TXCSRL1_TXRDY, cfg->base + MUSB_TXCSRL);
-	udc_ep_set_busy(ep_cfg, true);
-}
-
-static void musb_ep_tx_done(const struct device *dev, uint8_t idx)
-{
-	const struct udc_musb_config *cfg = dev->config;
-	struct udc_ep_config *ep_cfg = musb_ep_cfg(dev, USB_EP_DIR_IN | idx);
-	struct net_buf *buf;
-
-	if (ep_cfg == NULL) {
-		return;
-	}
-
-	udc_ep_set_busy(ep_cfg, false);
-
-	musb_select_ep(cfg->base, idx);
-	if ((sys_read8(cfg->base + MUSB_TXCSRL) & MUSB_TXCSRL1_UNDRN) != 0U) {
-		sys_write8(sys_read8(cfg->base + MUSB_TXCSRL) & ~MUSB_TXCSRL1_UNDRN,
-			   cfg->base + MUSB_TXCSRL);
-	}
-
-	buf = udc_buf_peek(ep_cfg);
-	if (buf == NULL) {
-		return;
-	}
-
-	if (buf->len > 0U) {
-		musb_ep_tx_start(dev, ep_cfg);
-		return;
-	}
-
-	if (udc_ep_buf_has_zlp(buf)) {
-		udc_ep_buf_clear_zlp(buf);
-		musb_select_ep(cfg->base, idx);
-		sys_write8(MUSB_TXCSRL1_TXRDY, cfg->base + MUSB_TXCSRL);
-		udc_ep_set_busy(ep_cfg, true);
-		return;
-	}
-
-	buf = udc_buf_get(ep_cfg);
-	(void)udc_submit_ep_event(dev, buf, 0);
-
-	if (udc_buf_peek(ep_cfg) != NULL) {
-		musb_ep_tx_start(dev, ep_cfg);
-	}
-}
-
-static void musb_ep_rx(const struct device *dev, uint8_t idx)
-{
-	const struct udc_musb_config *cfg = dev->config;
-	struct udc_ep_config *ep_cfg = musb_ep_cfg(dev, idx);
-	struct net_buf *buf;
-	uint16_t count;
-	size_t room;
-	size_t len;
-	uint8_t csr;
-
-	musb_select_ep(cfg->base, idx);
-	csr = sys_read8(cfg->base + MUSB_RXCSRL);
-	if ((csr & MUSB_RXCSRL1_RXRDY) == 0U) {
-		return;
-	}
-
-	if (ep_cfg == NULL) {
-		musb_discard_packet(cfg->base, idx, sys_read16(cfg->base + MUSB_RXCOUNT));
-		sys_write8(csr & ~MUSB_RXCSRL1_RXRDY, cfg->base + MUSB_RXCSRL);
-		return;
-	}
-
-	buf = udc_buf_peek(ep_cfg);
-	if (buf == NULL) {
-		/* Leave RXRDY set; the endpoint NAKs until a buffer is
-		 * queued by the USB stack.
-		 */
-		return;
-	}
-
-	count = sys_read16(cfg->base + MUSB_RXCOUNT);
-	room = net_buf_tailroom(buf);
-	len = MIN(count, room);
-
-	musb_read_packet(cfg->base, idx, net_buf_tail(buf), len);
-	net_buf_add(buf, len);
-
-	/* Clear RXRDY after consuming the packet. */
-	sys_write8(csr & ~MUSB_RXCSRL1_RXRDY, cfg->base + MUSB_RXCSRL);
-
-	if (len < count) {
-		LOG_WRN("ep 0x%02x packet %u truncated to %u", ep_cfg->addr,
-			count, len);
-	}
-
-	if (count < udc_mps_ep_size(ep_cfg) || len < count ||
-	    buf->len >= buf->size) {
-		buf = udc_buf_get(ep_cfg);
-		(void)udc_submit_ep_event(dev, buf, 0);
-	}
-}
-
 static void musb_bus_reset(const struct device *dev)
 {
 	const struct udc_musb_config *cfg = dev->config;
@@ -776,16 +69,11 @@ static void musb_bus_reset(const struct device *dev)
 	sys_write8(0, cfg->base + MUSB_FADDR);
 	sys_write16(BIT(0), cfg->base + MUSB_TXIE);
 	sys_write16(0, cfg->base + MUSB_RXIE);
-	sys_write8(0xff, cfg->base + MUSB_IS);
-	sys_write16(0xffff, cfg->base + MUSB_TXIS);
-	sys_write16(0xffff, cfg->base + MUSB_RXIS);
-
-	priv->ep0_state = MUSB_EP0_SETUP;
-	priv->ep0_in_busy = false;
-	priv->ep0_status_pending = false;
-	priv->ep0_data_pending = false;
-	priv->set_address_pending = false;
-	musb_fifo_reset(priv);
+	/* The ISR acknowledged the captured bits. Do not clear new SETUP
+	 * or bus events that arrived while reset was pending.
+	 */
+	((struct udc_data *)dev->data)->setup_pending = false;
+	musb_ep0_reset(priv);
 
 	for (uint8_t idx = 0U; idx < MUSB_NUM_EPS; idx++) {
 		struct udc_ep_config *in_cfg = musb_ep_cfg(dev, USB_EP_DIR_IN | idx);
@@ -805,58 +93,93 @@ static void musb_bus_reset(const struct device *dev)
 		}
 
 		musb_select_ep(cfg->base, idx);
-		sys_write8(MUSB_TXCSRL1_FLUSH | MUSB_TXCSRL1_CLRDT,
-			   cfg->base + MUSB_TXCSRL);
-		sys_write8(MUSB_RXCSRL1_FLUSH | MUSB_RXCSRL1_CLRDT,
-			   cfg->base + MUSB_RXCSRL);
+		musb_flush_banks(cfg->base + MUSB_TXCSRL,
+				 MUSB_TXCSRL1_FLUSH | MUSB_TXCSRL1_CLRDT,
+				 priv->dpb_mask[0] & BIT(idx));
+		musb_flush_banks(cfg->base + MUSB_RXCSRL,
+				 MUSB_RXCSRL1_FLUSH | MUSB_RXCSRL1_CLRDT,
+				 priv->dpb_mask[1] & BIT(idx));
 	}
+	musb_fifo_reset(priv);
 
 	LOG_INF("bus reset: POWER %02x DEVCTL %02x",
 		sys_read8(cfg->base + MUSB_POWER),
 		sys_read8(cfg->base + MUSB_DEVCTL));
 
-	udc_set_suspended(dev, false);
-	(void)udc_submit_event(dev, UDC_EVT_RESET, 0);
+	if (udc_is_suspended(dev)) {
+		udc_set_suspended(dev, false);
+	}
+	priv->reset_pending = true;
 }
 
 static void musb_thread(void *arg1, void *arg2, void *arg3)
 {
 	const struct device *dev = arg1;
 	struct udc_musb_data *priv = udc_get_private(dev);
-	struct musb_msg msg;
 
 	ARG_UNUSED(arg2);
 	ARG_UNUSED(arg3);
 
-	while (true) {
-		k_msgq_get(&priv->msgq, &msg, K_FOREVER);
+	for (;;) {
+		atomic_val_t events;
+
+		k_sem_take(&priv->wake, K_FOREVER);
 		udc_lock_internal(dev, K_FOREVER);
-
-		switch (msg.type) {
-		case MUSB_MSG_RESET:
-			musb_bus_reset(dev);
-			break;
-		case MUSB_MSG_SUSPEND:
-			udc_set_suspended(dev, true);
-			(void)udc_submit_event(dev, UDC_EVT_SUSPEND, 0);
-			break;
-		case MUSB_MSG_RESUME:
-			udc_set_suspended(dev, false);
-			(void)udc_submit_event(dev, UDC_EVT_RESUME, 0);
-			break;
-		case MUSB_MSG_EP0:
-			musb_ep0_irq(dev);
-			break;
-		case MUSB_MSG_TX:
-			musb_ep_tx_done(dev, msg.ep);
-			break;
-		case MUSB_MSG_RX:
-			musb_ep_rx(dev, msg.ep);
-			break;
-		default:
-			break;
+		events = atomic_clear(&priv->pending);
+		if (!udc_is_enabled(dev)) {
+			goto out;
 		}
+		if (events & MUSB_INTR_RESET) {
+			musb_dma_yield(dev, true);
+			musb_bus_reset(dev);
+		}
+#ifdef CONFIG_UDC_MUSB_SUNIV_DMA
+		if (events & (MUSB_EVENT_DMA | MUSB_EVENT_TX(0) | MUSB_INTR_SUSPEND)) {
+			musb_dma_yield(dev, false);
+		}
+#endif
+		if (priv->reset_pending) {
+			/* The stack uses a bounded event queue. If it is full,
+			 * let its thread drain it before delivering new SETUP.
+			 * Do not repeat the hardware reset or sleep under lock.
+			 */
+			int ret = udc_submit_event(dev, UDC_EVT_RESET, 0);
 
+			if (ret == -ENOMSG || ret == -EAGAIN) {
+				udc_unlock_internal(dev);
+				k_sleep(K_TICKS(1));
+				k_sem_give(&priv->wake);
+				continue;
+			}
+			priv->reset_pending = false;
+			if (ret != 0) {
+				LOG_ERR("Failed to post bus reset: %d", ret);
+				goto out;
+			}
+			/* SETUP can arrive before this thread handles reset. */
+			events |= MUSB_EVENT_TX(0);
+		}
+		if (events & (MUSB_INTR_SUSPEND | MUSB_INTR_RESUME)) {
+			bool suspended = (events & MUSB_INTR_RESUME) == 0U;
+
+			if (suspended != udc_is_suspended(dev)) {
+				udc_set_suspended(dev, suspended);
+				(void)udc_submit_event(dev, suspended ? UDC_EVT_SUSPEND :
+						       UDC_EVT_RESUME, 0);
+			}
+		}
+		if (events & MUSB_EVENT_TX(0)) {
+			musb_ep0_irq(dev);
+		}
+		for (uint8_t idx = 1U; idx < MUSB_NUM_EPS; idx++) {
+			if (events & MUSB_EVENT_TX(idx)) {
+				musb_ep_tx_done(dev, idx);
+			}
+			if (events & MUSB_EVENT_RX(idx)) {
+				musb_ep_rx(dev, idx);
+			}
+		}
+out:
 		udc_unlock_internal(dev);
 	}
 }
@@ -866,354 +189,36 @@ static void musb_isr(const void *arg)
 	const struct device *dev = arg;
 	const struct udc_musb_config *cfg = dev->config;
 	struct udc_musb_data *priv = udc_get_private(dev);
-	uint8_t is = sys_read8(cfg->base + MUSB_IS);
-	uint16_t txis = sys_read16(cfg->base + MUSB_TXIS);
-	uint16_t rxis = sys_read16(cfg->base + MUSB_RXIS);
-	struct musb_msg msg;
+	mem_addr_t base = cfg->base;
+	uint8_t is = sys_read8(base + MUSB_IS);
+	uint16_t tx = sys_read16(base + MUSB_TXIS);
+	uint16_t rx = sys_read16(base + MUSB_RXIS);
+	atomic_val_t events = is & (MUSB_INTR_RESET | MUSB_INTR_SUSPEND | MUSB_INTR_RESUME);
 
 	if (is != 0U) {
-		sys_write8(is, cfg->base + MUSB_IS);
+		sys_write8(is, base + MUSB_IS);
+	}
+	if (tx != 0U) {
+		sys_write16(tx, base + MUSB_TXIS);
+	}
+	if (rx != 0U) {
+		sys_write16(rx, base + MUSB_RXIS);
 	}
 
-	if (txis != 0U) {
-		sys_write16(txis, cfg->base + MUSB_TXIS);
+	if (events & MUSB_INTR_RESET) {
+		atomic_set(&priv->pending, MUSB_INTR_RESET);
+		k_sem_give(&priv->wake);
+		return;
 	}
-
-	if (rxis != 0U) {
-		sys_write16(rxis, cfg->base + MUSB_RXIS);
+	if (events & (MUSB_INTR_SUSPEND | MUSB_INTR_RESUME)) {
+		/* Preserve the latest bus state if notifications coalesce. */
+		atomic_and(&priv->pending, ~(MUSB_INTR_SUSPEND | MUSB_INTR_RESUME));
 	}
-
-	if ((is & MUSB_INTR_RESET) != 0U) {
-		msg = (struct musb_msg){.type = MUSB_MSG_RESET};
-		(void)k_msgq_put(&priv->msgq, &msg, K_NO_WAIT);
+	events |= (tx & BIT_MASK(MUSB_NUM_EPS)) << MUSB_TX_SHIFT;
+	events |= (rx & BIT_MASK(MUSB_NUM_EPS) & ~BIT(0)) << MUSB_RX_SHIFT;
+	if (events != 0) {
+		musb_notify(priv, events);
 	}
-
-	if ((is & MUSB_INTR_SUSPEND) != 0U) {
-		msg = (struct musb_msg){.type = MUSB_MSG_SUSPEND};
-		(void)k_msgq_put(&priv->msgq, &msg, K_NO_WAIT);
-	}
-
-	if ((is & MUSB_INTR_RESUME) != 0U) {
-		msg = (struct musb_msg){.type = MUSB_MSG_RESUME};
-		(void)k_msgq_put(&priv->msgq, &msg, K_NO_WAIT);
-	}
-
-	if ((txis & BIT(0)) != 0U) {
-		msg = (struct musb_msg){.type = MUSB_MSG_EP0};
-		(void)k_msgq_put(&priv->msgq, &msg, K_NO_WAIT);
-		txis &= ~BIT(0);
-	}
-
-	for (uint8_t idx = 1U; idx < MUSB_NUM_EPS; idx++) {
-		if ((txis & BIT(idx)) != 0U) {
-			msg = (struct musb_msg){.type = MUSB_MSG_TX, .ep = idx};
-			(void)k_msgq_put(&priv->msgq, &msg, K_NO_WAIT);
-		}
-
-		if ((rxis & BIT(idx)) != 0U) {
-			msg = (struct musb_msg){.type = MUSB_MSG_RX, .ep = idx};
-			(void)k_msgq_put(&priv->msgq, &msg, K_NO_WAIT);
-		}
-	}
-}
-
-static int udc_musb_ep_enqueue(const struct device *dev,
-			       struct udc_ep_config *ep_cfg,
-			       struct net_buf *buf)
-{
-	const struct udc_musb_config *cfg = dev->config;
-	struct udc_musb_data *priv = udc_get_private(dev);
-	struct udc_buf_info *bi = udc_get_buf_info(buf);
-	uint8_t idx = USB_EP_GET_IDX(ep_cfg->addr);
-
-	udc_buf_put(ep_cfg, buf);
-
-	if (idx == 0U) {
-		if (USB_EP_DIR_IS_IN(ep_cfg->addr)) {
-			if (bi->status) {
-				if (!priv->ep0_status_pending) {
-					musb_ep0_status_in_start(dev);
-				}
-			} else if (!priv->ep0_in_busy &&
-				   !priv->ep0_data_pending) {
-				musb_ep0_start_tx(dev, buf);
-			}
-		} else if (bi->data) {
-			priv->ep0_state = MUSB_EP0_OUT_DATA;
-
-			musb_select_ep(cfg->base, 0);
-			if ((sys_read8(cfg->base + MUSB_TXCSRL) &
-			     MUSB_CSRL0_RXRDY) != 0U) {
-				struct musb_msg msg = {.type = MUSB_MSG_EP0};
-
-				(void)k_msgq_put(&priv->msgq, &msg, K_NO_WAIT);
-			}
-		}
-
-		return 0;
-	}
-
-	if (USB_EP_DIR_IS_IN(ep_cfg->addr)) {
-		if (!ep_cfg->stat.halted && !udc_ep_is_busy(ep_cfg)) {
-			musb_ep_tx_start(dev, ep_cfg);
-		}
-	} else {
-		musb_select_ep(cfg->base, idx);
-		if ((sys_read8(cfg->base + MUSB_RXCSRL) &
-		     MUSB_RXCSRL1_RXRDY) != 0U) {
-			struct musb_msg msg = {.type = MUSB_MSG_RX, .ep = idx};
-
-			(void)k_msgq_put(&priv->msgq, &msg, K_NO_WAIT);
-		}
-	}
-
-	return 0;
-}
-
-static int udc_musb_ep_dequeue(const struct device *dev,
-			       struct udc_ep_config *ep_cfg)
-{
-	struct udc_musb_data *priv = udc_get_private(dev);
-
-	musb_ep_flush(dev, ep_cfg->addr);
-	udc_ep_set_busy(ep_cfg, false);
-
-	if (USB_EP_GET_IDX(ep_cfg->addr) == 0U) {
-		priv->ep0_in_busy = false;
-		priv->ep0_status_pending = false;
-		priv->ep0_data_pending = false;
-		priv->set_address_pending = false;
-		priv->ep0_state = MUSB_EP0_SETUP;
-	}
-
-	udc_ep_cancel_queued(dev, ep_cfg);
-
-	return 0;
-}
-
-static int udc_musb_ep_set_halt(const struct device *dev,
-				struct udc_ep_config *ep_cfg)
-{
-	const struct udc_musb_config *cfg = dev->config;
-	uint8_t idx = USB_EP_GET_IDX(ep_cfg->addr);
-	uint8_t csr;
-
-	musb_select_ep(cfg->base, idx);
-
-	if (idx == 0U) {
-		struct udc_musb_data *priv = udc_get_private(dev);
-
-		sys_write8(MUSB_CSRL0_SENDSTALL | MUSB_CSRL0_RXRDYC,
-			   cfg->base + MUSB_TXCSRL);
-		priv->ep0_in_busy = false;
-		priv->ep0_status_pending = false;
-		priv->ep0_data_pending = false;
-		priv->set_address_pending = false;
-		priv->ep0_state = MUSB_EP0_SETUP;
-		return 0;
-	}
-
-	if (USB_EP_DIR_IS_IN(ep_cfg->addr)) {
-		csr = sys_read8(cfg->base + MUSB_TXCSRL);
-		sys_write8(csr | MUSB_TXCSRL1_STALL, cfg->base + MUSB_TXCSRL);
-	} else {
-		csr = sys_read8(cfg->base + MUSB_RXCSRL);
-		sys_write8(csr | MUSB_RXCSRL1_STALL, cfg->base + MUSB_RXCSRL);
-	}
-
-	ep_cfg->stat.halted = true;
-
-	return 0;
-}
-
-static int udc_musb_ep_clear_halt(const struct device *dev,
-				  struct udc_ep_config *ep_cfg)
-{
-	const struct udc_musb_config *cfg = dev->config;
-	uint8_t idx = USB_EP_GET_IDX(ep_cfg->addr);
-	uint8_t csr;
-
-	musb_select_ep(cfg->base, idx);
-
-	if (idx == 0U) {
-		csr = sys_read8(cfg->base + MUSB_TXCSRL);
-		sys_write8(csr & ~MUSB_CSRL0_STALLED, cfg->base + MUSB_TXCSRL);
-		return 0;
-	}
-
-	if (USB_EP_DIR_IS_IN(ep_cfg->addr)) {
-		csr = sys_read8(cfg->base + MUSB_TXCSRL);
-		sys_write8((csr & ~(MUSB_TXCSRL1_STALL | MUSB_TXCSRL1_STALLED)) |
-			   MUSB_TXCSRL1_CLRDT, cfg->base + MUSB_TXCSRL);
-
-		/* A buffer queued while the endpoint was halted was not
-		 * started; resume it now.
-		 */
-		if (!udc_ep_is_busy(ep_cfg) && udc_buf_peek(ep_cfg) != NULL) {
-			musb_ep_tx_start(dev, ep_cfg);
-		}
-	} else {
-		struct udc_musb_data *priv = udc_get_private(dev);
-
-		csr = sys_read8(cfg->base + MUSB_RXCSRL);
-		sys_write8((csr & ~(MUSB_RXCSRL1_STALL | MUSB_RXCSRL1_STALLED)) |
-			   MUSB_RXCSRL1_CLRDT, cfg->base + MUSB_RXCSRL);
-
-		if ((csr & MUSB_RXCSRL1_RXRDY) != 0U) {
-			struct musb_msg msg = {.type = MUSB_MSG_RX, .ep = idx};
-
-			(void)k_msgq_put(&priv->msgq, &msg, K_NO_WAIT);
-		}
-	}
-
-	return 0;
-}
-
-static int udc_musb_ep_enable(const struct device *dev,
-			      struct udc_ep_config *ep_cfg)
-{
-	const struct udc_musb_config *cfg = dev->config;
-	struct udc_musb_data *priv = udc_get_private(dev);
-	uint8_t idx = USB_EP_GET_IDX(ep_cfg->addr);
-	uint8_t dir = USB_EP_DIR_IS_IN(ep_cfg->addr) ? 0U : 1U;
-	uint16_t mps = udc_mps_ep_size(ep_cfg);
-	uint16_t alloc_size;
-	uint16_t offset;
-	uint8_t csr;
-
-	if (idx >= MUSB_NUM_EPS) {
-		return -ENOTSUP;
-	}
-
-	musb_select_ep(cfg->base, idx);
-
-	if (idx == 0U) {
-		/* EP0 is always 64 bytes and has no type registers. Do not
-		 * touch CSRL0 here: a SETUP packet may already be pending.
-		 */
-		sys_write16(sys_read16(cfg->base + MUSB_TXIE) | BIT(0),
-			    cfg->base + MUSB_TXIE);
-		return 0;
-	}
-
-	if (mps > MUSB_FIFO_MAX_MPS) {
-		return -ENOTSUP;
-	}
-
-	if (priv->fifo_alloc[dir][idx] == 0xffffU) {
-		alloc_size = musb_fifo_round_up(mps);
-		if (priv->fifo_next + alloc_size >
-		    CONFIG_UDC_MUSB_SUNIV_FIFO_RAM_SIZE) {
-			LOG_ERR("FIFO RAM exhausted for ep 0x%02x", ep_cfg->addr);
-			return -ENOMEM;
-		}
-
-		offset = priv->fifo_next;
-		priv->fifo_next += alloc_size;
-		priv->fifo_alloc[dir][idx] = offset;
-		priv->fifo_size[dir][idx] = alloc_size;
-	} else {
-		offset = priv->fifo_alloc[dir][idx];
-		alloc_size = priv->fifo_size[dir][idx];
-		if (mps > alloc_size) {
-			LOG_ERR("ep 0x%02x needs %u B, FIFO is %u B",
-				ep_cfg->addr, mps, alloc_size);
-			return -ENOMEM;
-		}
-	}
-
-	LOG_DBG("ep 0x%02x FIFO %u B @ %u", ep_cfg->addr, alloc_size, offset);
-
-	musb_select_ep(cfg->base, idx);
-	csr = musb_fifo_size_code(alloc_size);
-
-	if (USB_EP_DIR_IS_IN(ep_cfg->addr)) {
-		sys_write8(csr, cfg->base + MUSB_TXFIFOSZ);
-		sys_write16(offset / MUSB_FIFO_ALIGN, cfg->base + MUSB_TXFIFOADD);
-	} else {
-		sys_write8(csr, cfg->base + MUSB_RXFIFOSZ);
-		sys_write16(offset / MUSB_FIFO_ALIGN, cfg->base + MUSB_RXFIFOADD);
-	}
-
-	if (USB_EP_DIR_IS_IN(ep_cfg->addr)) {
-		sys_write16(mps, cfg->base + MUSB_TXMAXP);
-		sys_write8(MUSB_TXCSRH1_MODE, cfg->base + MUSB_TXCSRH);
-
-		csr = sys_read8(cfg->base + MUSB_TXCSRL);
-		csr |= MUSB_TXCSRL1_CLRDT;
-		if ((csr & MUSB_TXCSRL1_FIFONE) != 0U) {
-			csr |= MUSB_TXCSRL1_FLUSH;
-		}
-		sys_write8(csr, cfg->base + MUSB_TXCSRL);
-
-		sys_write16(sys_read16(cfg->base + MUSB_TXIE) | BIT(idx),
-			    cfg->base + MUSB_TXIE);
-	} else {
-		uint8_t csrh = 0U;
-
-		sys_write16(mps, cfg->base + MUSB_RXMAXP);
-
-		if ((ep_cfg->attributes & USB_EP_TRANSFER_TYPE_MASK) ==
-		    USB_EP_TYPE_INTERRUPT) {
-			csrh |= MUSB_RXCSRH1_DISNYET;
-		}
-
-		if ((ep_cfg->attributes & USB_EP_TRANSFER_TYPE_MASK) ==
-		    USB_EP_TYPE_ISO) {
-			csrh |= MUSB_RXCSRH1_ISO;
-		}
-
-		sys_write8(csrh, cfg->base + MUSB_RXCSRH);
-		sys_write8(MUSB_RXCSRL1_CLRDT | MUSB_RXCSRL1_FLUSH,
-			   cfg->base + MUSB_RXCSRL);
-		sys_write8(MUSB_RXCSRL1_CLRDT | MUSB_RXCSRL1_FLUSH,
-			   cfg->base + MUSB_RXCSRL);
-
-		sys_write16(sys_read16(cfg->base + MUSB_RXIE) | BIT(idx),
-			    cfg->base + MUSB_RXIE);
-	}
-
-	return 0;
-}
-
-static int udc_musb_ep_disable(const struct device *dev,
-			       struct udc_ep_config *ep_cfg)
-{
-	const struct udc_musb_config *cfg = dev->config;
-	uint8_t idx = USB_EP_GET_IDX(ep_cfg->addr);
-
-	musb_select_ep(cfg->base, idx);
-
-	if (idx == 0U) {
-		sys_write16(sys_read16(cfg->base + MUSB_TXIE) & ~BIT(0),
-			    cfg->base + MUSB_TXIE);
-		sys_write16(sys_read16(cfg->base + MUSB_RXIE) & ~BIT(0),
-			    cfg->base + MUSB_RXIE);
-		return 0;
-	}
-
-	if (USB_EP_DIR_IS_IN(ep_cfg->addr)) {
-		sys_write16(sys_read16(cfg->base + MUSB_TXIE) & ~BIT(idx),
-			    cfg->base + MUSB_TXIE);
-		sys_write8(MUSB_TXCSRL1_FLUSH, cfg->base + MUSB_TXCSRL);
-	} else {
-		sys_write16(sys_read16(cfg->base + MUSB_RXIE) & ~BIT(idx),
-			    cfg->base + MUSB_RXIE);
-		sys_write8(MUSB_RXCSRL1_FLUSH, cfg->base + MUSB_RXCSRL);
-	}
-
-	udc_ep_set_busy(ep_cfg, false);
-	return 0;
-}
-
-static int udc_musb_set_address(const struct device *dev, const uint8_t addr)
-{
-	const struct udc_musb_config *cfg = dev->config;
-
-	musb_select_ep(cfg->base, 0);
-	sys_write8(addr & 0x7fU, cfg->base + MUSB_FADDR);
-
-	return 0;
 }
 
 static int udc_musb_host_wakeup(const struct device *dev)
@@ -1221,8 +226,15 @@ static int udc_musb_host_wakeup(const struct device *dev)
 	const struct udc_musb_config *cfg = dev->config;
 	uint8_t power = sys_read8(cfg->base + MUSB_POWER);
 
+	if (!udc_is_suspended(dev)) {
+		return -EAGAIN;
+	}
+	/* A 10 ms sleep can take 20 ms at 100 Hz, outside the 1..15 ms
+	 * device remote wakeup window. Keep IRQs enabled for this pulse.
+	 */
 	sys_write8(power | MUSB_POWER_RESUME, cfg->base + MUSB_POWER);
-	k_msleep(10);
+	k_busy_wait(2000);
+	power = sys_read8(cfg->base + MUSB_POWER);
 	sys_write8(power & ~MUSB_POWER_RESUME, cfg->base + MUSB_POWER);
 
 	return 0;
@@ -1268,17 +280,21 @@ static int udc_musb_init(const struct device *dev)
 	/* Pulse the controller reset so a device left connected by the BROM
 	 * FEL code is disconnected before the application connects.
 	 */
-	(void)reset_line_assert_dt(&cfg->reset);
-	k_msleep(1);
-	ret = reset_line_deassert_dt(&cfg->reset);
+	ret = reset_line_assert_dt(&cfg->reset);
+	if (ret == 0) {
+		k_msleep(1);
+		ret = reset_line_deassert_dt(&cfg->reset);
+	}
 	if (ret != 0) {
-		LOG_ERR("cannot release USB bus reset: %d", ret);
+		LOG_ERR("cannot reset USB bus: %d", ret);
+		(void)clock_control_off(cfg->clock_dev, cfg->clock_id);
 		return ret;
 	}
 
 	ret = suniv_usb_phy_acquire(cfg->phy, SUNIV_USB_PHY_DEVICE);
 	if (ret != 0) {
 		LOG_ERR("cannot acquire USB PHY: %d", ret);
+		(void)clock_control_off(cfg->clock_dev, cfg->clock_id);
 		return ret;
 	}
 
@@ -1286,6 +302,8 @@ static int udc_musb_init(const struct device *dev)
 
 	return 0;
 }
+
+static int udc_musb_disable(const struct device *dev);
 
 static int udc_musb_enable(const struct device *dev)
 {
@@ -1295,12 +313,11 @@ static int udc_musb_enable(const struct device *dev)
 	struct udc_ep_config *ep0_in = musb_ep_cfg(dev, USB_CONTROL_EP_IN);
 	int ret;
 
-	priv->ep0_state = MUSB_EP0_SETUP;
-	priv->ep0_in_busy = false;
-	priv->ep0_status_pending = false;
-	priv->ep0_data_pending = false;
-	priv->set_address_pending = false;
+	musb_ep0_reset(priv);
 	musb_fifo_reset(priv);
+#ifdef CONFIG_UDC_MUSB_SUNIV_DMA_OUT
+	k_sem_init(&priv->rx_done, 0, 1);
+#endif
 
 	if (!ep0_out->stat.enabled) {
 		ret = udc_ep_enable_internal(dev, USB_CONTROL_EP_OUT,
@@ -1314,6 +331,7 @@ static int udc_musb_enable(const struct device *dev)
 		ret = udc_ep_enable_internal(dev, USB_CONTROL_EP_IN,
 					     USB_EP_TYPE_CONTROL, MUSB_EP0_MPS, 0);
 		if (ret != 0) {
+			(void)udc_musb_disable(dev);
 			return ret;
 		}
 	}
@@ -1341,7 +359,7 @@ static int udc_musb_enable(const struct device *dev)
 	/* Connect last so that no reset or SETUP event can be missed. */
 	ret = suniv_usb_phy_connect(cfg->phy);
 	if (ret != 0) {
-		irq_disable(cfg->irqn);
+		(void)udc_musb_disable(dev);
 		return ret;
 	}
 
@@ -1361,9 +379,14 @@ static int udc_musb_disable(const struct device *dev)
 	const struct udc_musb_config *cfg = dev->config;
 	struct udc_ep_config *ep0_out = musb_ep_cfg(dev, USB_CONTROL_EP_OUT);
 	struct udc_ep_config *ep0_in = musb_ep_cfg(dev, USB_CONTROL_EP_IN);
+	struct udc_musb_data *priv = udc_get_private(dev);
 	int ret = 0;
 
 	irq_disable(cfg->irqn);
+	musb_dma_yield(dev, true);
+	priv->reset_pending = false;
+	atomic_clear(&priv->pending);
+	((struct udc_data *)dev->data)->setup_pending = false;
 
 	sys_write8(sys_read8(cfg->base + MUSB_POWER) & ~MUSB_POWER_SOFTCONN,
 		   cfg->base + MUSB_POWER);
@@ -1377,7 +400,11 @@ static int udc_musb_disable(const struct device *dev)
 	}
 
 	if (ep0_in->stat.enabled) {
-		ret = udc_ep_disable_internal(dev, USB_CONTROL_EP_IN);
+		int err = udc_ep_disable_internal(dev, USB_CONTROL_EP_IN);
+
+		if (ret == 0) {
+			ret = err;
+		}
 	}
 
 	return ret;
@@ -1386,12 +413,12 @@ static int udc_musb_disable(const struct device *dev)
 static int udc_musb_shutdown(const struct device *dev)
 {
 	const struct udc_musb_config *cfg = dev->config;
+	int ret = udc_musb_disable(dev);
+	int err;
 
-	(void)udc_musb_disable(dev);
 	suniv_usb_phy_release(cfg->phy, SUNIV_USB_PHY_DEVICE);
-	(void)clock_control_off(cfg->clock_dev, cfg->clock_id);
-
-	return 0;
+	err = clock_control_off(cfg->clock_dev, cfg->clock_id);
+	return ret != 0 ? ret : err;
 }
 
 static void udc_musb_lock(const struct device *dev)
@@ -1441,6 +468,17 @@ static void udc_musb_ep_init(struct udc_ep_config *cfg, uint8_t addr)
 	}
 }
 
+#ifdef CONFIG_UDC_MUSB_SUNIV_DMA
+#define MUSB_DMA_CONFIG(n)                                                         \
+	.dma = DEVICE_DT_GET(DT_INST_DMAS_CTLR_BY_NAME(n, usb)),                   \
+	.sdram_start = CONFIG_SRAM_BASE_ADDRESS,                                   \
+	.sdram_size = KB(CONFIG_SRAM_SIZE),                                        \
+	.dma_channel = DT_INST_DMAS_CELL_BY_NAME(n, usb, channel),                 \
+	.dma_slot = DT_INST_PROP(n, dma_slot),
+#else
+#define MUSB_DMA_CONFIG(n)
+#endif
+
 #define UDC_MUSB_DEFINE(n)                                                         \
 	K_THREAD_STACK_DEFINE(udc_musb_stack_##n, CONFIG_UDC_MUSB_SUNIV_STACK_SIZE); \
 	static struct udc_ep_config udc_musb_in_ep_##n[MUSB_NUM_EPS];               \
@@ -1451,6 +489,7 @@ static void udc_musb_ep_init(struct udc_ep_config *cfg, uint8_t addr)
 		.priv = &udc_musb_priv_##n,                                         \
 	};                                                                          \
 	static const struct udc_musb_config udc_musb_cfg_##n = {                    \
+		MUSB_DMA_CONFIG(n)                                                  \
 		.base = DT_INST_REG_ADDR(n),                                        \
 		.irqn = DT_INST_IRQN(n),                                            \
 		.clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(n)),                 \
@@ -1482,13 +521,12 @@ static void udc_musb_ep_init(struct udc_ep_config *cfg, uint8_t addr)
 		}                                                                   \
 		udc_musb_data_##n.caps.rwup = true;                                 \
 		udc_musb_data_##n.caps.out_ack = true;                              \
-		udc_musb_data_##n.caps.addr_before_status = false;                  \
+		udc_musb_data_##n.caps.addr_before_status = true;                   \
 		udc_musb_data_##n.caps.can_detect_vbus = false;                     \
 		udc_musb_data_##n.caps.hs =                                         \
 			IS_ENABLED(CONFIG_UDC_MUSB_SUNIV_HIGH_SPEED);              \
 		udc_musb_data_##n.caps.mps0 = UDC_MPS0_64;                          \
-		k_msgq_init(&priv->msgq, priv->msgq_buf, sizeof(struct musb_msg),   \
-			    ARRAY_SIZE(priv->msgq_buf) / sizeof(struct musb_msg));  \
+		k_sem_init(&priv->wake, 0, 1);                                      \
 		k_thread_create(&priv->thread, cfg->thread_stack,                   \
 				cfg->thread_stack_size, musb_thread,                \
 				(void *)dev, NULL, NULL,                            \

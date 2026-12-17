@@ -38,3 +38,10 @@ properties:
   phy-names:
     type: string-array
     description: Must be "usb2-phy" when present.
+
+  dma-slot:
+    type: int
+    enum: [4, 20]
+    description: |
+      USB request number for the single shared "usb" DMA channel.
+      Use 4 for dedicated DMA or 20 for normal DMA.

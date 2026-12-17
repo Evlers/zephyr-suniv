@@ -217,6 +217,9 @@
 			resets = <&rctl RST_BUS_OTG>;
 			phys = <&usb_phy>;
 			phy-names = "usb2-phy";
+			dmas = <&dma 5>;
+			dma-names = "usb";
+			dma-slot = <4>;
 			status = "disabled";
 		};
 

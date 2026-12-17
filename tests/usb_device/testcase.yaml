@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+common:
+  platform_allow: native_sim/native/64
+  tags:
+    - usb
+    - udc
+tests:
+  suniv.usb.device: {}
+  suniv.usb.device.dpb_in:
+    extra_args: SUNIV_TEST_DPB=IN
+  suniv.usb.device.dpb_out:
+    extra_args: SUNIV_TEST_DPB=OUT
+  suniv.usb.device.dma:
+    extra_args: SUNIV_TEST_DPB=IN
+    extra_configs:
+      - CONFIG_DMA=y

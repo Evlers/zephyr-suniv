@@ -571,7 +571,7 @@ config UDC_MUSB_SUNIV
 	help
 	  Mentor MUSB device-mode driver for the suniv USB 2.0 OTG block.
 	  It provides endpoint 0 and the three configurable IN/OUT endpoint
-	  pairs in full-speed mode through the Zephyr UDC device-next API.
+	  pairs in full-speed and high-speed modes through the Zephyr UDC API.
 
 if UDC_MUSB_SUNIV
 
@@ -596,6 +596,24 @@ config UDC_MUSB_SUNIV_HIGH_SPEED
 	  The device chirps during the host reset and falls back to full-speed
 	  when the host or a hub does not support high-speed.
 
+config UDC_MUSB_SUNIV_DMA
+	bool "DMA for high-speed bulk transfers"
+	depends on UDC_MUSB_SUNIV_HIGH_SPEED && DMA_SUNIV
+	depends on !DCACHE || CACHE_MANAGEMENT
+	help
+	  Use the shared USB DMA request for aligned high-speed bulk data
+	  in SDRAM. Device IN uses asynchronous multi-packet DMA. Control,
+	  short and unaligned packets use programmed I/O. For best read
+	  throughput select double-buffered bulk IN and use large requests.
+
+config UDC_MUSB_SUNIV_DMA_OUT
+	bool "DMA for received high-speed bulk packets"
+	depends on UDC_MUSB_SUNIV_DMA
+	help
+	  Transfer one full OUT packet at a time after RXRDY. This preserves
+	  short packet boundaries but adds per-packet setup and interrupt
+	  overhead. Leave disabled for maximum write throughput.
+
 config UDC_MUSB_SUNIV_FIFO_RAM_SIZE
 	int "USB FIFO RAM budget in bytes"
 	default 2048
@@ -605,6 +623,28 @@ config UDC_MUSB_SUNIV_FIFO_RAM_SIZE
 	  datasheet documents 2048 bytes; the vendor BSP selects an 8 KiB
 	  mapping. Keep the conservative default unless larger FIFOs are
 	  required.
+
+choice UDC_MUSB_SUNIV_BULK_BUFFERING
+	prompt "High-speed bulk endpoint buffering"
+	depends on UDC_MUSB_SUNIV_HIGH_SPEED
+	default UDC_MUSB_SUNIV_BULK_SINGLE
+	help
+	  A second FIFO bank lets the controller transfer a packet while
+	  the CPU services the other bank. It costs another 512 bytes per
+	  selected bulk endpoint. Allow for EP0 (64 bytes) and all active
+	  endpoints. With 2048 bytes, one bulk pair fits with a second
+	  bank in one direction. Use single buffering for tight layouts.
+
+config UDC_MUSB_SUNIV_BULK_SINGLE
+	bool "Single buffering"
+
+config UDC_MUSB_SUNIV_BULK_OUT_DPB
+	bool "Double buffer bulk OUT (host to device)"
+
+config UDC_MUSB_SUNIV_BULK_IN_DPB
+	bool "Double buffer bulk IN (device to host)"
+
+endchoice
 
 module = UDC_MUSB_SUNIV
 module-str = udc musb suniv
