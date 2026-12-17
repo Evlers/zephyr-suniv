@@ -20,6 +20,10 @@
 #include <zephyr/kernel.h>
 #include <zephyr/sys/util.h>
 
+#if defined(CONFIG_DISPLAY_SUNIV_FE)
+#include "display_suniv_fe.h"
+#endif
+
 /* DEBE format fields shared by the device initializer and plane setup. */
 #define DEBE_LAYER0_ATTR1_RGB565	(0x05U << 8)
 #define DEBE_LAYER0_ATTR1_XRGB8888	(0x09U << 8)
@@ -170,6 +174,11 @@ struct suniv_display_data {
 	bool fe_active;
 	/* DEBE layer currently fed by the frontend; valid while fe_active. */
 	uint8_t fe_layer;
+#if defined(CONFIG_DISPLAY_SUNIV_FE)
+	struct suniv_fe_frame fe_frame;
+	uint16_t fe_x;
+	uint16_t fe_y;
+#endif
 	bool dither_enabled;
 	bool global_alpha_enabled;
 	uint8_t global_alpha;
@@ -243,7 +252,6 @@ int suniv_display_commit_address(const struct device *dev, const void *fb, bool 
 int suniv_display_sync_back(const struct device *dev);
 #endif
 #if defined(CONFIG_DISPLAY_SUNIV_FE)
-struct suniv_fe_frame;
 
 int suniv_debe_commit_video_locked(const struct device *dev, uint8_t layer,
 				   const struct suniv_fe_frame *frame,

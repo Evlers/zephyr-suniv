@@ -244,15 +244,6 @@ int suniv_display_present_scaled(const struct device *dev, uint8_t layer,
 		goto out;
 	}
 
-	k_sem_reset(&data->vsync_sem);
-	if (k_sem_take(&data->vsync_sem,
-		       K_MSEC(CONFIG_DISPLAY_SUNIV_VSYNC_TIMEOUT_MS)) != 0) {
-		data->vsync_timeouts++;
-		data->fe_errors++;
-		ret = -ETIMEDOUT;
-		goto out;
-	}
-
 	ret = suniv_display_prepare_fe_frame_locked(dev, src, &layout,
 						    dst_w, dst_h, &frame);
 	if (ret != 0) {

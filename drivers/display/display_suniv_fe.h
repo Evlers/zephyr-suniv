@@ -21,7 +21,7 @@
 enum suniv_fe_input {
 	/* Packed 32-bit B,G,R,unused bytes; word 0x00RRGGBB (DRM XRGB8888). */
 	SUNIV_FE_INPUT_XRGB8888 = 0,
-	/* Packed YUYV, 2 bytes per pixel, 16 bytes per 4 pixels. */
+	/* Packed YUYV, 4 bytes per pair of pixels. */
 	SUNIV_FE_INPUT_YUYV = 1,
 	/* Semi-planar YUV420: plane 0 = Y, plane 1 = interleaved U,V. */
 	SUNIV_FE_INPUT_NV12 = 2,
@@ -48,41 +48,68 @@ struct suniv_fe_frame {
 /**
  * @brief Enable the frontend and reset its frame state.
  *
- * Must be called once before the first suniv_fe_program_frame() and after
- * every suniv_fe_stop().  The scaler coefficient RAM is selected and loaded
- * by suniv_fe_program_frame() when the source/destination ratio changes.
+ * Call this before the first display or write-back operation and after
+ * suniv_fe_stop(). The next frame setup reloads the scaler coefficients.
  *
- * @param base DEFE register base (devicetree "defe" region).
+ * @param base DEFE register base address.
  */
 void suniv_fe_start(uintptr_t base);
 
 /**
- * @brief Program one frame and start its processing.
+ * @brief Configure and start a frame for display through DEBE.
  *
- * All size/stride/format/address registers are double buffered; REG_RDY_EN
- * publishes them and FRM_START starts the new frame.  The caller must have
- * called suniv_fe_start() first.  If the ratio differs from the previous
- * frame, the 4-tap FIR tables are selected from the Allwinner BSP table and
- * loaded while COEF_ACCESS_CTRL is set.  The caller must have flushed the
- * source buffer from the data cache if the CPU wrote it.
+ * Call suniv_fe_start() first and clean any source cache lines written
+ * by the CPU. The frontend loads the FIR tables when the selected filter
+ * changes. Wait for the register update before reusing the old source.
  *
- * @retval 0 Always (register writes cannot fail).
+ * @param base DEFE register base address.
+ * @param frame Source planes, format, color range and scaling dimensions.
+ *
+ * @retval 0 Frame registers published.
  */
 int suniv_fe_program_frame(uintptr_t base, const struct suniv_fe_frame *frame);
 
 /**
- * @brief Program one frame for DEFE write-back and start it.
+ * @brief Wait for the frontend to latch the shadow registers.
  *
- * Same input/scale/CSC programming as suniv_fe_program_frame(), but disables
- * the output to the image path (FRM_CTRL.OUT_CTRL = 1), enables write-back
- * (FRM_CTRL.WB_EN = 1) and stores the scaled/CSC result at @p dst_addr.
- * The output format is the same packed 32-bit layout the direct path feeds
- * to the DEBE: word 0xAARRGGBB with A = 0xff (little-endian bytes B,G,R,A),
- * tightly packed (stride = dst_w * 4).  The frontend
- * must be enabled with suniv_fe_start() first.  The caller must have cleaned
- * the source and destination cache ranges.
+ * Poll briefly, then sleep between checks. The caller handles recovery
+ * if the update times out.
  *
- * @retval 0 Always (register writes cannot fail).
+ * @param base DEFE register base address.
+ * @param timeout_ms Timeout in milliseconds.
+ *
+ * @retval 0 The frontend cleared REG_RDY.
+ * @retval -ETIMEDOUT The register update is still pending.
+ */
+int suniv_fe_wait_ready(uintptr_t base, uint32_t timeout_ms);
+
+/**
+ * @brief Publish new source plane addresses for the active display configuration.
+ *
+ * Keep the format, color range, strides, dimensions and layer routing
+ * unchanged. Clean the new source cache lines before the update and
+ * retain the previous source until VBLANK has occurred and
+ * suniv_fe_wait_ready() has succeeded.
+ *
+ * @param base DEFE register base address.
+ * @param frame New source addresses with unused planes set to zero.
+ */
+void suniv_fe_flip(uintptr_t base, const struct suniv_fe_frame *frame);
+
+/**
+ * @brief Configure and start a frame for write-back to memory.
+ *
+ * Call suniv_fe_start() first and clean the source and destination cache
+ * ranges. The frontend scales and converts the frame as for display,
+ * then writes tightly packed 0xffRRGGBB pixels at four bytes per pixel.
+ * Call suniv_fe_wait_writeback() and invalidate the destination cache
+ * lines before reading the output.
+ *
+ * @param base DEFE register base address.
+ * @param frame Source planes, format, color range and scaling dimensions.
+ * @param dst_addr Destination buffer address accessible to the frontend.
+ *
+ * @retval 0 Write-back registers published.
  */
 int suniv_fe_program_writeback(uintptr_t base, const struct suniv_fe_frame *frame,
 			       uint32_t dst_addr);
@@ -90,35 +117,52 @@ int suniv_fe_program_writeback(uintptr_t base, const struct suniv_fe_frame *fram
 /**
  * @brief Wait for the write-back started by suniv_fe_program_writeback().
  *
- * Requires the latched write-back completion event.  On timeout the frontend is reset and disabled.
+ * Completion requires both the latched write-back event and an idle
+ * write-back engine. A timeout stops the frontend.
  *
+ * @param base DEFE register base address.
  * @param timeout_ms Timeout in milliseconds.
+ *
  * @retval 0 Write-back completed.
- * @retval -ETIMEDOUT Write-back did not complete and the frontend was stopped.
+ * @retval -ETIMEDOUT Write-back timed out and the frontend was stopped.
  */
 int suniv_fe_wait_writeback(uintptr_t base, uint32_t timeout_ms);
 
 /**
- * @brief Reset and disable the frontend (FRM_START = 0, EN = 0).
+ * @brief Stop the frontend and release its SRAM to the CPU.
+ *
+ * @param base DEFE register base address.
  */
 void suniv_fe_stop(uintptr_t base);
 
 /**
- * @brief Validate API dimensions and format against DE1.0 limits.
+ * @brief Validate the input format, dimensions and scaling ratios.
  *
- * Limits from the F1C200s user manual 5.2.2: input up to 2048x2048, output
- * up to 1280x1280, scaling ratio 1/16x to 32x.  YUYV needs an even width;
- * NV12 and YUV420 need even width and height.
+ * The frontend accepts input up to 2048 x 2048 and output up to
+ * 1280 x 1280, with scaling from 1/16 to 32 on each axis (manual 5.2.2).
+ * YUYV requires an even input width. Linear NV12 and planar YUV420
+ * require both input dimensions to be even.
  *
- * @retval 0 Valid.
+ * @param api_fmt Pixel format from the display API.
+ * @param src_w Input width in pixels.
+ * @param src_h Input height in pixels.
+ * @param dst_w Output width in pixels.
+ * @param dst_h Output height in pixels.
+ *
+ * @retval 0 The format and dimensions are supported.
  * @retval -EINVAL Invalid dimensions or scaling ratio.
- * @retval -ENOTSUP Unsupported format.
+ * @retval -ENOTSUP Unsupported input format.
  */
 int suniv_fe_check(uint32_t api_fmt, uint16_t src_w, uint16_t src_h,
 		   uint16_t dst_w, uint16_t dst_h);
 
 /**
- * @brief Size of the XRGB8888 staging buffer for an RGB565 source frame.
+ * @brief Calculate the XRGB8888 staging buffer size for an RGB565 frame.
+ *
+ * @param w Frame width in pixels.
+ * @param h Frame height in pixels.
+ *
+ * @return Size of the tightly packed buffer in bytes.
  */
 static inline size_t suniv_fe_xrgb8888_bytes(uint16_t w, uint16_t h)
 {
@@ -126,13 +170,16 @@ static inline size_t suniv_fe_xrgb8888_bytes(uint16_t w, uint16_t h)
 }
 
 /**
- * @brief Convert packed RGB565 to XRGB8888 for the frontend input stage.
+ * @brief Expand packed RGB565 pixels to XRGB8888 for frontend input.
  *
- * The DE1.0 frontend has no RGB565 input format (manual 5.2.2 and
- * INPUT_FMT.DATA_FMT), so RGB565 sources are expanded on the CPU.  The
- * source words use the CPU's native byte order, matching the DEBE 1:1
- * scanout path; a big-endian producer must byte-swap first.  @p src_stride
- * is the source pitch in bytes; the destination is tightly packed.
+ * The frontend lacks a native RGB565 input format (manual 5.2.2).
+ * Byte-swap big-endian source words before conversion.
+ *
+ * @param src Little-endian RGB565 source buffer.
+ * @param src_stride Source row pitch in bytes.
+ * @param dst Word-aligned output buffer of at least suniv_fe_xrgb8888_bytes() bytes.
+ * @param w Frame width in pixels.
+ * @param h Frame height in pixels.
  */
 void suniv_fe_convert_rgb565(const void *src, uint32_t src_stride,
 			     void *dst, uint16_t w, uint16_t h);

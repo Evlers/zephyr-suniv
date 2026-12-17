@@ -349,11 +349,9 @@ static void suniv_fe_program_setup(uintptr_t base,
 
 }
 
-int suniv_fe_program_frame(uintptr_t base, const struct suniv_fe_frame *frame)
+static void suniv_fe_publish(uintptr_t base)
 {
 	uint32_t frm;
-
-	suniv_fe_program_setup(base, frame);
 
 	/* Publish the new register set for the next frame, then start it.
 	 * Both writes are read-modify-write so FRM_START is never cleared. */
@@ -365,7 +363,44 @@ int suniv_fe_program_frame(uintptr_t base, const struct suniv_fe_frame *frame)
 	frm = suniv_fe_read(base, FE_FRM_CTRL);
 	frm |= FE_FRM_FRM_START;
 	suniv_fe_write(base, FE_FRM_CTRL, frm);
+}
 
+int suniv_fe_wait_ready(uintptr_t base, uint32_t timeout_ms)
+{
+	uint32_t start = k_cycle_get_32();
+	int64_t deadline = k_uptime_get() + timeout_ms;
+
+	/* VBLANK precedes the shadow latch by part of a blanking interval.
+	 * A scheduler tick can exceed that entire interval. Poll briefly
+	 * with interrupts enabled, then sleep on a stalled or slower panel.
+	 */
+	while ((suniv_fe_read(base, FE_FRM_CTRL) & FE_FRM_REG_RDY) != 0U) {
+		if (k_cycle_get_32() - start < k_us_to_cyc_ceil32(1000U)) {
+			k_busy_wait(5);
+		} else if (k_uptime_get() < deadline) {
+			k_sleep(K_TICKS(1));
+		} else {
+			return -ETIMEDOUT;
+		}
+	}
+	return 0;
+}
+
+void suniv_fe_flip(uintptr_t base, const struct suniv_fe_frame *frame)
+{
+	/* Unused planes are zeroed when preparing the frame. Publish all
+	 * addresses in one shadow update without touching active filters.
+	 */
+	for (size_t i = 0; i < ARRAY_SIZE(frame->src_addr); i++) {
+		suniv_fe_write(base, FE_BUF_ADDR(i), frame->src_addr[i]);
+	}
+	suniv_fe_publish(base);
+}
+
+int suniv_fe_program_frame(uintptr_t base, const struct suniv_fe_frame *frame)
+{
+	suniv_fe_program_setup(base, frame);
+	suniv_fe_publish(base);
 	return 0;
 }
 

@@ -9,6 +9,7 @@
 #if defined(CONFIG_DISPLAY_SUNIV_TEST_HOOKS)
 #include <zephyr/drivers/display/suniv_display_test.h>
 #endif
+#include <string.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/sys_io.h>
 
@@ -574,6 +575,29 @@ void suniv_display_debug_fail_next_load(const struct device *dev)
 #endif /* CONFIG_DISPLAY_SUNIV_TEST_HOOKS */
 
 #if defined(CONFIG_DISPLAY_SUNIV_FE)
+static bool suniv_video_can_flip(const struct suniv_display_data *data, uint8_t layer,
+				 const struct suniv_fe_frame *frame, uint16_t x, uint16_t y)
+{
+	const struct suniv_fe_frame *prev = &data->fe_frame;
+
+	return data->fe_active && data->fe_layer == layer && data->fe_x == x && data->fe_y == y &&
+	       prev->src_w == frame->src_w && prev->src_h == frame->src_h &&
+	       prev->dst_w == frame->dst_w && prev->dst_h == frame->dst_h &&
+	       prev->fmt == frame->fmt && prev->full_range == frame->full_range &&
+	       memcmp(prev->src_stride, frame->src_stride, sizeof(prev->src_stride)) == 0;
+}
+
+static int suniv_video_wait_vblank(struct suniv_display_data *data)
+{
+	k_sem_reset(&data->vsync_sem);
+	if (k_sem_take(&data->vsync_sem,
+		       K_MSEC(CONFIG_DISPLAY_SUNIV_VSYNC_TIMEOUT_MS)) != 0) {
+		data->vsync_timeouts++;
+		return -ETIMEDOUT;
+	}
+	return 0;
+}
+
 /* Switch video routing and the destination rectangle in one DEBE load.
  * The caller retains the old source until the load has completed.
  */
@@ -586,6 +610,25 @@ int suniv_debe_commit_video_locked(const struct device *dev, uint8_t layer,
 	const uint16_t dst_w = frame->dst_w;
 	const uint16_t dst_h = frame->dst_h;
 	int ret;
+
+	if (suniv_video_can_flip(data, layer, frame, dst_x, dst_y)) {
+		/* Routing stays live. Fence the old source on a new VBLANK
+		 * and the frontend's own register latch, not a DEBE reload.
+		 */
+		suniv_fe_flip(cfg->defe, frame);
+		ret = suniv_video_wait_vblank(data);
+		if (ret == 0) {
+			ret = suniv_fe_wait_ready(cfg->defe, CONFIG_DISPLAY_SUNIV_VSYNC_TIMEOUT_MS);
+		}
+		goto complete;
+	}
+
+	/* Routing, layout and filter changes still start at blanking. */
+	ret = suniv_video_wait_vblank(data);
+	if (ret != 0) {
+		data->fe_errors++;
+		return ret;
+	}
 
 	suniv_debe_write(dev, DEBE_REG_CTRL, DEBE_REG_LOAD_MANUAL);
 	if (!data->fe_active) {
@@ -635,9 +678,14 @@ int suniv_debe_commit_video_locked(const struct device *dev, uint8_t layer,
 	ret = suniv_debe_latch_mode(dev, suniv_debe_mode_start_value(dev), DEBE_LOAD_TIMEOUT_MS);
 	if (ret != 0) {
 		data->debe_load_timeouts++;
+	} else {
+		ret = suniv_fe_wait_ready(cfg->defe, CONFIG_DISPLAY_SUNIV_VSYNC_TIMEOUT_MS);
+	}
+complete:
+	if (ret != 0) {
 		data->frame_drops++;
 		data->fe_errors++;
-		LOG_WRN("DEBE load timeout; scaled frame not committed");
+		LOG_WRN("Scaled frame latch timeout");
 		suniv_display_fe_detach_locked(dev);
 		if (suniv_debe_recover_presented(dev) != 0) {
 			LOG_ERR("DEBE recovery failed; display stopped");
@@ -646,6 +694,9 @@ int suniv_debe_commit_video_locked(const struct device *dev, uint8_t layer,
 		suniv_fe_stop(cfg->defe);
 		return ret;
 	}
+	data->fe_frame = *frame;
+	data->fe_x = dst_x;
+	data->fe_y = dst_y;
 	data->layer_enabled = layer == 0U || data->last_presented != NULL;
 	return 0;
 }
