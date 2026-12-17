@@ -303,7 +303,49 @@ static int udc_musb_init(const struct device *dev)
 	return 0;
 }
 
-static int udc_musb_disable(const struct device *dev);
+/**
+ * @brief Disconnect the device, mask interrupts and disable both EP0 directions.
+ *
+ * @param dev USB device controller.
+ *
+ * @retval 0 The controller was disabled.
+ * @return The first negative error from disabling an EP0 direction.
+ */
+static int udc_musb_disable(const struct device *dev)
+{
+	const struct udc_musb_config *cfg = dev->config;
+	struct udc_ep_config *ep0_out = musb_ep_cfg(dev, USB_CONTROL_EP_OUT);
+	struct udc_ep_config *ep0_in = musb_ep_cfg(dev, USB_CONTROL_EP_IN);
+	struct udc_musb_data *priv = udc_get_private(dev);
+	int ret = 0;
+
+	irq_disable(cfg->irqn);
+	musb_dma_yield(dev, true);
+	priv->reset_pending = false;
+	atomic_clear(&priv->pending);
+	((struct udc_data *)dev->data)->setup_pending = false;
+
+	sys_write8(sys_read8(cfg->base + MUSB_POWER) & ~MUSB_POWER_SOFTCONN,
+		   cfg->base + MUSB_POWER);
+	suniv_usb_phy_disconnect(cfg->phy);
+	sys_write8(0, cfg->base + MUSB_IE);
+	sys_write16(0, cfg->base + MUSB_TXIE);
+	sys_write16(0, cfg->base + MUSB_RXIE);
+
+	if (ep0_out->stat.enabled) {
+		ret = udc_ep_disable_internal(dev, USB_CONTROL_EP_OUT);
+	}
+
+	if (ep0_in->stat.enabled) {
+		int err = udc_ep_disable_internal(dev, USB_CONTROL_EP_IN);
+
+		if (ret == 0) {
+			ret = err;
+		}
+	}
+
+	return ret;
+}
 
 static int udc_musb_enable(const struct device *dev)
 {
@@ -372,42 +414,6 @@ static int udc_musb_enable(const struct device *dev)
 
 	LOG_DBG("enabled");
 	return 0;
-}
-
-static int udc_musb_disable(const struct device *dev)
-{
-	const struct udc_musb_config *cfg = dev->config;
-	struct udc_ep_config *ep0_out = musb_ep_cfg(dev, USB_CONTROL_EP_OUT);
-	struct udc_ep_config *ep0_in = musb_ep_cfg(dev, USB_CONTROL_EP_IN);
-	struct udc_musb_data *priv = udc_get_private(dev);
-	int ret = 0;
-
-	irq_disable(cfg->irqn);
-	musb_dma_yield(dev, true);
-	priv->reset_pending = false;
-	atomic_clear(&priv->pending);
-	((struct udc_data *)dev->data)->setup_pending = false;
-
-	sys_write8(sys_read8(cfg->base + MUSB_POWER) & ~MUSB_POWER_SOFTCONN,
-		   cfg->base + MUSB_POWER);
-	suniv_usb_phy_disconnect(cfg->phy);
-	sys_write8(0, cfg->base + MUSB_IE);
-	sys_write16(0, cfg->base + MUSB_TXIE);
-	sys_write16(0, cfg->base + MUSB_RXIE);
-
-	if (ep0_out->stat.enabled) {
-		ret = udc_ep_disable_internal(dev, USB_CONTROL_EP_OUT);
-	}
-
-	if (ep0_in->stat.enabled) {
-		int err = udc_ep_disable_internal(dev, USB_CONTROL_EP_IN);
-
-		if (ret == 0) {
-			ret = err;
-		}
-	}
-
-	return ret;
 }
 
 static int udc_musb_shutdown(const struct device *dev)

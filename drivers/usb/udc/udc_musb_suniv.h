@@ -173,16 +173,35 @@ struct udc_musb_data {
 	uint16_t fifo_size[2][MUSB_NUM_EPS];
 };
 
+/**
+ * @brief Select the endpoint for subsequent indexed register accesses.
+ *
+ * @param base MUSB register base address.
+ * @param ep Hardware endpoint index without a direction bit.
+ */
 static inline void musb_select_ep(mem_addr_t base, uint8_t ep)
 {
 	sys_write8(ep, base + MUSB_EPIDX);
 }
 
+/**
+ * @brief Look up a device endpoint by address.
+ *
+ * @param dev USB device controller.
+ * @param ep USB endpoint address including the direction bit.
+ *
+ * @return Endpoint configuration, or NULL if the endpoint is unavailable.
+ */
 static inline struct udc_ep_config *musb_ep_cfg(const struct device *dev, uint8_t ep)
 {
 	return udc_get_ep_cfg(dev, ep);
 }
 
+/**
+ * @brief Clear the EP0 software state and discard any pending address.
+ *
+ * @param priv Device controller state.
+ */
 static inline void musb_ep0_reset(struct udc_musb_data *priv)
 {
 	priv->ep0_state = MUSB_EP0_SETUP;
@@ -192,7 +211,13 @@ static inline void musb_ep0_reset(struct udc_musb_data *priv)
 	priv->address_pending = false;
 }
 
-/* FLUSH removes one packet, including on a double-buffered endpoint. */
+/**
+ * @brief Flush each FIFO bank of the selected endpoint.
+ *
+ * @param reg Address of the low byte of the TX or RX control register.
+ * @param csr Control value with the FIFO flush bit set.
+ * @param double_buffered True to issue two flushes, since each flush removes one packet.
+ */
 static inline void musb_flush_banks(mem_addr_t reg, uint8_t csr, bool double_buffered)
 {
 	sys_write8(csr, reg);
@@ -203,11 +228,64 @@ static inline void musb_flush_banks(mem_addr_t reg, uint8_t csr, bool double_buf
 
 #ifdef CONFIG_UDC_MUSB_SUNIV_DMA
 #define MUSB_EVENT_DMA BIT(24)
+
+/**
+ * @brief Stop the active IN DMA transfer and release the shared FIFO port.
+ *
+ * Call with the UDC lock held and a TX DMA owner. When resuming, account for bytes
+ * already transferred and finish any partial packet. Fail the request if DMA
+ * progress cannot be determined safely.
+ *
+ * @param dev USB device controller.
+ * @param cancel True to discard progress during teardown, false to resume via PIO.
+ */
 void musb_dma_stop_tx(const struct device *dev, bool cancel);
+
+/**
+ * @brief Start asynchronous DMA for the full-packet prefix of a bulk IN buffer.
+ *
+ * DMA requires at least two full 512-byte packets in SDRAM. Align the data
+ * to a cache line with the data cache enabled, otherwise to a 32-bit word.
+ * Keep the buffer queued until the FIFO drains after DMA completion.
+ *
+ * @param dev USB device controller.
+ * @param ep Selected bulk IN endpoint.
+ * @param buf Queued buffer with data in aligned SDRAM.
+ *
+ * @retval true DMA started.
+ * @retval false DMA did not start and the caller can use PIO.
+ */
 bool musb_dma_tx(const struct device *dev, struct udc_ep_config *ep, struct net_buf *buf);
+
+/**
+ * @brief Receive one high-speed bulk OUT packet synchronously using mode 0 DMA.
+ *
+ * Available with CONFIG_UDC_MUSB_SUNIV_DMA_OUT. Use the same SDRAM alignment
+ * as musb_dma_tx(). Only a zero result permits a PIO retry. On error the FIFO
+ * may already have been consumed.
+ *
+ * @param dev USB device controller.
+ * @param ep Selected bulk OUT endpoint with RXRDY asserted.
+ * @param[out] dst Destination buffer in aligned SDRAM.
+ * @param count Packet length in bytes. Only 512-byte packets qualify for DMA.
+ *
+ * @retval 1 The entire packet was copied.
+ * @retval 0 The packet remains available for PIO.
+ * @retval -ETIMEDOUT DMA completion timed out.
+ * @retval -EIO DMA or cache invalidation failed.
+ */
 int musb_dma_rx(const struct device *dev, struct udc_ep_config *ep, uint8_t *dst, size_t count);
 #endif
 
+/**
+ * @brief Check whether an endpoint owns the shared TX DMA channel.
+ *
+ * @param dev USB device controller.
+ * @param ep USB endpoint address including the direction bit.
+ *
+ * @retval true The endpoint owns the active transfer.
+ * @retval false The endpoint is not the owner or DMA is disabled.
+ */
 static inline bool musb_dma_owner(const struct device *dev, uint8_t ep)
 {
 #ifdef CONFIG_UDC_MUSB_SUNIV_DMA
@@ -221,6 +299,15 @@ static inline bool musb_dma_owner(const struct device *dev, uint8_t ep)
 #endif
 }
 
+/**
+ * @brief Release the shared FIFO port if TX DMA is active.
+ *
+ * Call with the UDC lock held before accessing another FIFO. Stopping DMA can
+ * change the selected endpoint.
+ *
+ * @param dev USB device controller.
+ * @param cancel True to discard progress during teardown, false to resume via PIO.
+ */
 static inline void musb_dma_yield(const struct device *dev, bool cancel)
 {
 #ifdef CONFIG_UDC_MUSB_SUNIV_DMA
@@ -235,22 +322,152 @@ static inline void musb_dma_yield(const struct device *dev, bool cancel)
 #endif
 }
 
+/**
+ * @brief Clear software FIFO allocations and double-buffer flags.
+ *
+ * @param priv Device controller state.
+ */
 void musb_fifo_reset(struct udc_musb_data *priv);
+
+/**
+ * @brief Configure both EP0 directions at FIFO offset zero with a 64-byte bank.
+ *
+ * @param base MUSB register base address.
+ */
 void musb_ep0_fifo_config(mem_addr_t base);
+
+/**
+ * @brief Service a non-control IN endpoint after a transmit event.
+ *
+ * Wait for the FIFO to drain before completing a transfer, including any required
+ * zero-length packet.
+ *
+ * @param dev USB device controller.
+ * @param idx Hardware endpoint index without a direction bit.
+ */
 void musb_ep_tx_done(const struct device *dev, uint8_t idx);
+
+/**
+ * @brief Drain a ready non-control OUT packet into the queued buffer.
+ *
+ * Leave the packet in the FIFO if no receive buffer is queued.
+ *
+ * @param dev USB device controller.
+ * @param idx Hardware endpoint index without a direction bit.
+ */
 void musb_ep_rx(const struct device *dev, uint8_t idx);
+
+/**
+ * @brief Queue a device endpoint buffer and start any pending work.
+ *
+ * @param dev USB device controller.
+ * @param ep_cfg Endpoint configuration for the requested direction.
+ * @param buf Buffer submitted to the controller.
+ *
+ * @retval 0 The buffer was accepted. Completion is reported by an endpoint event.
+ */
 int udc_musb_ep_enqueue(const struct device *dev,
 			struct udc_ep_config *ep_cfg, struct net_buf *buf);
+
+/**
+ * @brief Cancel active and queued buffers for one endpoint direction.
+ *
+ * @param dev USB device controller.
+ * @param ep_cfg Endpoint configuration for the requested direction.
+ *
+ * @retval 0 The endpoint queue is empty.
+ */
 int udc_musb_ep_dequeue(const struct device *dev, struct udc_ep_config *ep_cfg);
+
+/**
+ * @brief Request a STALL on the selected endpoint.
+ *
+ * @param dev USB device controller.
+ * @param ep_cfg Endpoint configuration for the requested direction.
+ *
+ * @retval 0 The stall request was programmed.
+ */
 int udc_musb_ep_set_halt(const struct device *dev, struct udc_ep_config *ep_cfg);
+
+/**
+ * @brief Clear the endpoint stall condition.
+ *
+ * For non-control endpoints, reset the data toggle and resume pending work.
+ *
+ * @param dev USB device controller.
+ * @param ep_cfg Endpoint configuration for the requested direction.
+ *
+ * @retval 0 The stall condition was cleared.
+ */
 int udc_musb_ep_clear_halt(const struct device *dev, struct udc_ep_config *ep_cfg);
+
+/**
+ * @brief Configure an endpoint FIFO and enable its interrupt.
+ *
+ * @param dev USB device controller.
+ * @param ep_cfg Endpoint configuration for the requested direction.
+ *
+ * @retval 0 The endpoint was enabled.
+ * @retval -ENOTSUP Unsupported endpoint index, packet size or transaction multiplier.
+ * @retval -ENOMEM Insufficient FIFO RAM for the requested banks.
+ */
 int udc_musb_ep_enable(const struct device *dev, struct udc_ep_config *ep_cfg);
+
+/**
+ * @brief Mask endpoint interrupts and free non-control FIFO banks.
+ *
+ * Call udc_musb_ep_dequeue() separately to cancel queued buffers.
+ *
+ * @param dev USB device controller.
+ * @param ep_cfg Endpoint configuration for the requested direction.
+ *
+ * @retval 0 The endpoint was disabled.
+ */
 int udc_musb_ep_disable(const struct device *dev, struct udc_ep_config *ep_cfg);
+
+/**
+ * @brief Apply a USB device address or defer it until the status ACK.
+ *
+ * Only a matching SET_ADDRESS request defers the update. A bus reset sets address
+ * zero immediately.
+ *
+ * @param dev USB device controller.
+ * @param addr Seven-bit USB device address.
+ *
+ * @retval 0 The address was applied or saved for the status stage.
+ */
 int udc_musb_set_address(const struct device *dev, const uint8_t addr);
+
+/**
+ * @brief Atomically post events and wake the UDC worker.
+ *
+ * May be called from interrupt context.
+ *
+ * @param priv Device controller state.
+ * @param events Bit mask of pending controller events.
+ */
 void musb_notify(struct udc_musb_data *priv, atomic_val_t events);
 
+/**
+ * @brief Load the next EP0 IN data packet into the FIFO.
+ *
+ * @param dev USB device controller.
+ * @param[in,out] buf Queued buffer advanced by the number of bytes written.
+ */
 void musb_ep0_start_tx(const struct device *dev, struct net_buf *buf);
+
+/**
+ * @brief Start the zero-length IN status stage on EP0.
+ *
+ * @param dev USB device controller.
+ */
 void musb_ep0_status_in_start(const struct device *dev);
+
+/**
+ * @brief Process pending EP0 setup, data and status events in the UDC worker.
+ *
+ * @param dev USB device controller.
+ */
 void musb_ep0_irq(const struct device *dev);
 
 #endif /* UDC_MUSB_SUNIV_H_ */

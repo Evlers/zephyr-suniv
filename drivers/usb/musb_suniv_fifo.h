@@ -16,9 +16,17 @@
 
 #define MUSB_FIFO(ep) (4U * (ep))
 
-/* On ARM926 the peripheral window is non-cacheable and non-bufferable.
- * Stream volatile words to the same port, fencing the packet at its
- * boundaries. Never widen a tail access or assume net_buf alignment.
+/**
+ * @brief Write bytes to the selected TX FIFO using PIO.
+ *
+ * On ARM926 the FIFO port is non-cacheable and non-bufferable. Fence the stream of
+ * word writes at both ends and use byte writes for the tail. The caller sets TXRDY
+ * after filling the packet.
+ *
+ * @param base MUSB register base address.
+ * @param ep Hardware endpoint index without a direction bit.
+ * @param buf Source buffer, which may be unaligned.
+ * @param len Number of bytes to write.
  */
 static inline void musb_write_packet(mem_addr_t base, uint8_t ep, const uint8_t *buf,
 				     size_t len)
@@ -48,6 +56,17 @@ static inline void musb_write_packet(mem_addr_t base, uint8_t ep, const uint8_t 
 	barrier_dmem_fence_full();
 }
 
+/**
+ * @brief Read bytes from the selected RX FIFO using PIO.
+ *
+ * Read the tail byte by byte to avoid consuming extra FIFO data. The caller
+ * acknowledges RXRDY after reading the entire packet.
+ *
+ * @param base MUSB register base address.
+ * @param ep Hardware endpoint index without a direction bit.
+ * @param[out] buf Destination buffer, which may be unaligned.
+ * @param len Number of bytes to read from the current packet.
+ */
 static inline void musb_read_packet(mem_addr_t base, uint8_t ep, uint8_t *buf, size_t len)
 {
 	volatile uint32_t *fifo = (volatile uint32_t *)(base + MUSB_FIFO(ep));

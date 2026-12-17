@@ -182,8 +182,18 @@ struct musb_uhc_priv {
 	uint8_t packet[MUSB_PACKET_MAX] __aligned(4);
 };
 
-/* A reconnect must not consume a removal that the port worker has not
- * reported yet. DISCONNECT and CONNECT may share a single IRQ snapshot.
+/**
+ * @brief Record root port changes from a single interrupt snapshot.
+ *
+ * Preserve a pending removal across a reconnect, even when DISCONNECT and CONNECT
+ * arrive in the same interrupt.
+ *
+ * @param priv Host controller state.
+ * @param events USB interrupt bits sampled by the ISR.
+ * @param session_lost True if the previous host session was lost.
+ *
+ * @retval true Schedule the port worker.
+ * @retval false No new port work is needed.
  */
 static inline bool musb_latch_port_event(struct musb_uhc_priv *priv, uint8_t events,
 					 bool session_lost)
@@ -204,15 +214,80 @@ static inline bool musb_latch_port_event(struct musb_uhc_priv *priv, uint8_t eve
 	return disconnect;
 }
 
+/**
+ * @brief Select the local channel for subsequent indexed register accesses.
+ *
+ * @param base MUSB register base address.
+ * @param ch Local hardware channel index.
+ */
 static inline void musb_select_ch(mem_addr_t base, uint8_t ch)
 {
 	sys_write8(ch, base + MUSB_EPIDX);
 }
 
+/**
+ * @brief Program one direction of the host channel FIFO.
+ *
+ * EP0 reserves the first 64 bytes. All data channels share the remaining space
+ * because the worker runs one transfer at a time.
+ *
+ * @param base MUSB register base address.
+ * @param ch Local channel index. Channel zero is reserved for control transfers.
+ * @param mps Maximum packet size in bytes.
+ * @param out True for OUT (TX), false for IN (RX).
+ *
+ * @retval 0 The FIFO was configured.
+ * @retval -ENOMEM The FIFO bank would exceed the available RAM.
+ */
 int musb_fifo_config(mem_addr_t base, uint8_t ch, uint16_t mps, bool out);
+
+/**
+ * @brief Queue a transfer for the device attached to the root port.
+ *
+ * Call with the UHC mutex held. An address-zero control transfer establishes the
+ * new owner after a disconnect.
+ *
+ * @param dev USB host controller.
+ * @param xfer Transfer owned by the controller until completion if accepted.
+ *
+ * @retval 0 The transfer was queued for asynchronous completion.
+ * @retval -ENODEV The port is inactive or the transfer belongs to another device.
+ * @retval -EINVAL Invalid device, endpoint, direction, packet size or receive buffer.
+ * @retval -EMSGSIZE The control buffer cannot accommodate the requested data stage.
+ * @retval -ENOTSUP Unsupported transfer type.
+ */
 int musb_uhc_ep_enqueue(const struct device *dev, struct uhc_transfer *xfer);
+
+/**
+ * @brief Cancel a queued or active host transfer with -ECONNRESET.
+ *
+ * Call with the UHC mutex held. A previously posted completion may still be
+ * awaiting its callback and is never posted twice.
+ *
+ * @param dev USB host controller.
+ * @param xfer Transfer to cancel.
+ *
+ * @retval 0 The transfer was cancelled or was no longer pending.
+ */
 int musb_uhc_ep_dequeue(const struct device *dev, struct uhc_transfer *xfer);
+
+/**
+ * @brief Cancel all host transfers and clear the device and channel mappings.
+ *
+ * Call with the UHC mutex held. Active and queued transfers complete with
+ * -ECONNRESET.
+ *
+ * @param dev USB host controller.
+ */
 void musb_abort_all(const struct device *dev);
+
+/**
+ * @brief Initialize the wake semaphore and start the host transfer worker.
+ *
+ * Call once during controller initialization.
+ *
+ * @param dev USB host controller.
+ */
 void musb_transfer_init(const struct device *dev);
 
 #endif /* UHC_MUSB_SUNIV_H_ */

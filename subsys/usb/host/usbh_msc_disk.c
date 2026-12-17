@@ -6,9 +6,9 @@
  * Read-only Zephyr disk interface for the USB host mass storage class.
  *
  * Registers the bound mass storage LUN as disk "USB" so the file system
- * stack (ELM FATFS) can mount it.  All reads go through
- * usbh_msc_read_blocks(); the drive is read-only, so writes and erase
- * requests return -EROFS.
+ * stack (ELM FATFS) can mount it. Each read uses usbh_msc_read_blocks_checked()
+ * to validate the mounted attachment ID and the buffer capacity for 512-byte
+ * sectors. Write and erase requests return -EROFS.
  */
 
 #include <errno.h>

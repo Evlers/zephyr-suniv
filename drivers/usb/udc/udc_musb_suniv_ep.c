@@ -450,8 +450,8 @@ int udc_musb_ep_enable(const struct device *dev, struct udc_ep_config *ep_cfg)
 		return 0;
 	}
 
-	/* This PIO implementation schedules one transaction per service
-	 * interval and cannot support high-bandwidth multipliers.
+	/* Periodic endpoints support one transaction per service interval.
+	 * Reject high-bandwidth multipliers for both PIO and DMA.
 	 */
 	if (mps == 0U || mps > MUSB_FIFO_MAX_MPS || ep_cfg->mps != mps) {
 		return -ENOTSUP;

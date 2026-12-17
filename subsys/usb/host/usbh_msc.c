@@ -7,8 +7,8 @@
  *
  * Zephyr's host stack has no mass storage class in v4.5. This file adds a
  * small reusable class that binds to the first interface with the Mass
- * Storage class triple (08h/06h/50h), runs the BOT state machine and keeps
- * the LUN enumerated with SCSI INQUIRY and READ CAPACITY(10).
+ * Storage class triple (08h/06h/50h), runs the BOT state machine and probes
+ * LUN 0 with SCSI TEST UNIT READY, INQUIRY and READ CAPACITY(10).
  *
  * Only read-only commands are implemented:
  *   TEST UNIT READY (00h), INQUIRY (12h), READ CAPACITY(10) (25h),
