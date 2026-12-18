@@ -50,7 +50,7 @@ Allwinner **suniv** 系列（F1C100s / F1C200s，ARM926EJ-S，ARMv5TEJ）的
 | Watchdog | verified | 1..16 s |
 | Boot mailbox | verified | `fel`，`bootinfo` |
 | USB device (MUSB) | verified | HS，CDC/MSC/HID |
-| USB host (MUSB) | verified | HS，MSC/FAT32 |
+| USB host (MUSB) | verified | HS；MSC/FAT32（MSC class 与 disk bridge 在 [zephyr-components](https://github.com/Evlers/zephyr-components)） |
 
 还没有驱动的模块见下表。
 

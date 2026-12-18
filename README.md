@@ -52,7 +52,7 @@ yet.
 | Watchdog | verified | 1..16 s |
 | Boot mailbox | verified | `fel`, `bootinfo` |
 | USB device (MUSB) | verified | HS, CDC/MSC/HID |
-| USB host (MUSB) | verified | HS, MSC/FAT32 |
+| USB host (MUSB) | verified | HS; MSC/FAT32 (MSC class and disk bridge in [zephyr-components](https://github.com/Evlers/zephyr-components)) |
 
 Blocks without a driver yet are listed below.
 

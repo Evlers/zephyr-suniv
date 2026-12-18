@@ -7,4 +7,3 @@
 # options are sourced here.
 
 rsource "drivers/Kconfig"
-rsource "subsys/Kconfig"
