@@ -1,0 +1,14 @@
+# Copyright (c) 2026 Evlers
+# SPDX-License-Identifier: Apache-2.0
+
+description: Allwinner suniv video engine memory-to-memory decoder
+
+compatible: "allwinner,suniv-ve-video"
+
+include: base.yaml
+
+properties:
+  suniv,ve:
+    type: phandle
+    required: true
+    description: Video engine implementing the hardware decoder operations.

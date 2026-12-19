@@ -174,6 +174,38 @@ config VIDEO_SUNIV_H264
 	  supplies complete NAL units and a session arena for the reference
 	  pictures, motion vectors, bitstream and scratch memory.
 
+config VIDEO_SUNIV_M2M
+	bool "Suniv VE memory-to-memory video decoder"
+	depends on VIDEO && VIDEO_SUNIV && DT_HAS_ALLWINNER_SUNIV_VE_VIDEO_ENABLED
+	help
+	  Expose baseline JPEG and optional H.264 decoding via the Zephyr
+	  video queues. The hardware engine remains available to other users.
+
+config VIDEO_SUNIV_M2M_H264
+	bool "H.264 access units for the Suniv video decoder"
+	depends on VIDEO_SUNIV_M2M
+	select VIDEO_SUNIV_H264
+	help
+	  Accept Annex B and four-byte length-prefixed access units.
+	  This reserves one static decoder workspace per enabled instance.
+
+if VIDEO_SUNIV_M2M_H264
+
+config VIDEO_SUNIV_M2M_ARENA_MIB
+	int "H.264 decoder workspace per device (MiB)"
+	range 1 64
+	default 13
+
+config VIDEO_SUNIV_M2M_SURFACES
+	int "Maximum simultaneous read-only H.264 output surfaces"
+	range 1 2
+	default 2
+	help
+	  Includes frames waiting to be dequeued and those held by the
+	  application. Use two for continuous direct scanout.
+
+endif
+
 config DISPLAY_SUNIV
 	bool "Allwinner suniv DE1.0 + TCON RGB display"
 	default y
