@@ -104,7 +104,12 @@ int suniv_display_get_stats(const struct device *dev, struct suniv_display_stats
 	data = dev->data;
 	stats->frame_count = data->frame_count;
 	stats->swap_count = data->swap_count;
+	unsigned int key = irq_lock();
+
 	stats->vsync_count = data->vsync_count;
+	stats->last_vsync_cycle = data->last_vsync_cycle;
+	stats->vsync_period_cycles = data->vsync_period_cycles;
+	irq_unlock(key);
 	stats->vsync_timeouts = data->vsync_timeouts;
 	stats->debe_load_timeouts = data->debe_load_timeouts;
 	stats->frame_drops = data->frame_drops;
@@ -125,7 +130,6 @@ int suniv_display_get_stats(const struct device *dev, struct suniv_display_stats
 	stats->address_switch_count = data->address_switch_count;
 	stats->overwritten_count = data->overwritten_count;
 	stats->first_vsync_cycle = data->first_vsync_cycle;
-	stats->last_vsync_cycle = data->last_vsync_cycle;
 	stats->active_cycles = data->active_cycles;
 	stats->excluded_cycles = data->excluded_cycles;
 	stats->gap_count = data->gap_count;

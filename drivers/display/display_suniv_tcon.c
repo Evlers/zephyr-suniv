@@ -213,15 +213,18 @@ void suniv_tcon_isr(const void *arg)
 		 * other TCON0/TCON1 status/control bit as read. */
 		suniv_tcon_write(dev, TCON_GINT0,
 				 int0 & ~TCON_GINT0_VBLANK_PEND);
+		uint32_t now = k_cycle_get_32();
+
+		if (data->vsync_count) {
+			data->vsync_period_cycles = now - data->last_vsync_cycle;
+		}
+		data->last_vsync_cycle = now;
 		data->vsync_count++;
 #if defined(CONFIG_DISPLAY_SUNIV_SWAP_STATS)
 		{
-			uint32_t now = k_cycle_get_32();
-
 			if (data->vsync_count == 1U) {
 				data->first_vsync_cycle = now;
 			}
-			data->last_vsync_cycle = now;
 			if (data->submit_since_vsync) {
 				data->address_switch_count++;
 				data->submit_since_vsync = false;

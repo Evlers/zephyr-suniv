@@ -131,6 +131,9 @@ struct suniv_display_data {
 	uint32_t frame_count;
 	uint32_t swap_count;
 	uint32_t vsync_count;
+	/* Snapshot in wrapping hardware cycles. Period is zero before the second IRQ. */
+	uint32_t last_vsync_cycle;
+	uint32_t vsync_period_cycles;
 	uint32_t vsync_timeouts;
 	uint32_t debe_load_timeouts;
 	uint32_t frame_drops;
@@ -154,7 +157,6 @@ struct suniv_display_data {
 	uint32_t address_switch_count;
 	uint32_t overwritten_count;
 	uint32_t first_vsync_cycle;
-	uint32_t last_vsync_cycle;
 	uint32_t active_cycles;
 	uint32_t excluded_cycles;
 	uint32_t gap_count;

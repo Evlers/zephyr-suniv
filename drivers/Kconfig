@@ -264,9 +264,9 @@ config DISPLAY_SUNIV_TIMING_STATS
 	default n
 	help
 	  Accumulate data-cache clean, DEBE submit, VSYNC wait and lap counters
-	  with k_cycle_get_32().  When disabled, the timing fields, every cycle
-	  read and the lap accumulation are compiled out, so the hot path has
-	  zero timing overhead.  Enabled by LV_Z_SUNIV_DIRECT_TIMING.
+	  with k_cycle_get_32(). Disabling these optional counters retains
+	  the VBLANK timestamp and period used for synchronization.
+	  Enabled by LV_Z_SUNIV_DIRECT_TIMING.
 
 config DISPLAY_SUNIV_SWAP_STATS
 	bool "Collect swap/VSYNC accounting"

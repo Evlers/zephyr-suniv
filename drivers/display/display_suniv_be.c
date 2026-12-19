@@ -304,28 +304,37 @@ void suniv_debe_stop(const struct device *dev)
 
 static int suniv_debe_wait_load(const struct device *dev, uint32_t timeout_ms)
 {
-#if defined(CONFIG_DISPLAY_SUNIV_TEST_HOOKS)
 	struct suniv_display_data *data = dev->data;
+	const uint32_t start = k_cycle_get_32();
+	const uint32_t limit = k_ms_to_cyc_ceil32(timeout_ms);
+	int ret = timeout_ms ? 0 : -ETIMEDOUT;
 
+#if defined(CONFIG_DISPLAY_SUNIV_TEST_HOOKS)
 	if (data->fail_next_load) {
 		data->fail_next_load = false;
 		return -ETIMEDOUT;
 	}
 #endif
-#if defined(CONFIG_DISPLAY_SUNIV_TIMING_STATS)
-	uint32_t t0 = k_cycle_get_32();
-#endif
-	int ret = -ETIMEDOUT;
+	/* The VBLANK IRQ precedes the shadow latch. Use the IRQ as a wakeup,
+	 * then poll only the short blanking tail. A stale token is harmless:
+	 * only LOAD_START clearing transfers ownership of the old buffer.
+	 */
+	while (suniv_debe_read(dev, DEBE_REG_CTRL) & DEBE_REG_LOAD_START) {
+		uint32_t now = k_cycle_get_32();
+		uint32_t elapsed = now - start;
 
-	for (uint32_t elapsed = 0U; elapsed < timeout_ms; elapsed++) {
-		if ((suniv_debe_read(dev, DEBE_REG_CTRL) & DEBE_REG_LOAD_START) == 0U) {
-			ret = 0;
+		if (elapsed >= limit) {
+			ret = -ETIMEDOUT;
 			break;
 		}
-		k_msleep(1);
+		if (now - data->last_vsync_cycle < k_us_to_cyc_ceil32(1000U)) {
+			k_busy_wait(5);
+		} else {
+			k_sem_take(&data->vsync_sem, K_CYC(limit - elapsed));
+		}
 	}
 #if defined(CONFIG_DISPLAY_SUNIV_TIMING_STATS)
-	((struct suniv_display_data *)dev->data)->debe_load_cycles += k_cycle_get_32() - t0;
+	data->debe_load_cycles += k_cycle_get_32() - start;
 #endif
 	return ret;
 }
@@ -589,7 +598,6 @@ static bool suniv_video_can_flip(const struct suniv_display_data *data, uint8_t 
 
 static int suniv_video_wait_vblank(struct suniv_display_data *data)
 {
-	k_sem_reset(&data->vsync_sem);
 	if (k_sem_take(&data->vsync_sem,
 		       K_MSEC(CONFIG_DISPLAY_SUNIV_VSYNC_TIMEOUT_MS)) != 0) {
 		data->vsync_timeouts++;
@@ -615,6 +623,8 @@ int suniv_debe_commit_video_locked(const struct device *dev, uint8_t layer,
 		/* Routing stays live. Fence the old source on a new VBLANK
 		 * and the frontend's own register latch, not a DEBE reload.
 		 */
+		/* Do not erase a VBLANK arriving just after the address write. */
+		k_sem_reset(&data->vsync_sem);
 		suniv_fe_flip(cfg->defe, frame);
 		ret = suniv_video_wait_vblank(data);
 		if (ret == 0) {
@@ -624,6 +634,7 @@ int suniv_debe_commit_video_locked(const struct device *dev, uint8_t layer,
 	}
 
 	/* Routing, layout and filter changes still start at blanking. */
+	k_sem_reset(&data->vsync_sem);
 	ret = suniv_video_wait_vblank(data);
 	if (ret != 0) {
 		data->fe_errors++;
