@@ -48,11 +48,17 @@ yet.
 | RGB display | verified | DEBE/TCON0, DEFE scale/CSC and writeback |
 | Audio codec | verified | internal DAC/ADC |
 | Video engine (VE) | verified | bring-up: PLL_VE 312 MHz, bus/mod/DRAM gates, reset, SRAM C1, IRQ 34, `VE_VERSION 0x1663`; baseline JPEG decode (4:2:0/4:2:2/4:4:4 to MB32 tiled NV12/NV16) |
-| VE MJPEG streaming | verified | frame boundary scanner, default Huffman tables, corrupt/truncated resync, double-buffered continuous playback example; built-in streams verified on hardware (FAT/SD file playback built, hardware test pending TF card) |
+| VE MJPEG streaming | verified | frame boundary scanner, default Huffman tables, corrupt/truncated resync, double-buffered continuous playback example; built-in streams and FAT/SD/USB file playback verified on hardware |
+| VE H.264 I/P/B pictures | verified | [Decoder API](include/zephyr/drivers/video/suniv_ve_h264.h) for progressive 8-bit 4:2:0, multiple slices and MB32 tiled NV12 output. See the [chroma limitation](drivers/video/README.md#h264-decoding-scope). |
+| VE Video M2M | verified | Optional Zephyr video queues for baseline JPEG and H.264 with MB32 output and read-only AVC surfaces. |
 | Watchdog | verified | 1..16 s |
 | Boot mailbox | verified | `fel`, `bootinfo` |
 | USB device (MUSB) | verified | HS, CDC/MSC/HID |
 | USB host (MUSB) | verified | HS; MSC/FAT32 (MSC class and disk bridge in [zephyr-components](https://github.com/Evlers/zephyr-components)) |
+
+Detailed VE driver documentation (cache maintenance, Zephyr Video M2M queue use,
+buffer sizing, H.264 scope and the VE 0x1663 chroma limitation):
+[drivers/video/README.md](drivers/video/README.md).
 
 Blocks without a driver yet are listed below.
 
@@ -64,7 +70,6 @@ These SoC blocks do not have a driver in this repository yet.
 | --- | --- |
 | Display extras | i8080, TV CVBS, DE write-back, de-interlacer |
 | Video input | CSI, CVBS/TVD |
-| Video codec | H.264 decode front end |
 | Audio extras | I2S/PCM, OWA/S/PDIF |
 | Input | CIR receiver |
 | Other | smart card (RSBTM) |

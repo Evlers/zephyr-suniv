@@ -46,11 +46,17 @@ Allwinner **suniv** 系列（F1C100s / F1C200s，ARM926EJ-S，ARMv5TEJ）的
 | RGB 显示 | verified | DEBE/TCON0，DEFE 缩放/CSC 与写回 |
 | 音频 codec | verified | 内部 DAC/ADC |
 | 视频引擎 (VE) | verified | 已完成 bring-up：PLL_VE 312 MHz、bus/mod/DRAM 时钟门控、复位、SRAM C1、IRQ 34，`VE_VERSION 0x1663`；baseline JPEG 解码（4:2:0/4:2:2/4:4:4 输出 MB32 tiled NV12/NV16） |
-| VE MJPEG 连续播放 | verified | 帧边界扫描、默认 Huffman 表、损坏/截断帧重同步、双缓冲连续播放示例；内置流已上板验证（FAT/SD 文件播放已编译，待插卡实测） |
+| VE MJPEG 连续播放 | verified | 帧边界扫描、默认 Huffman 表、损坏/截断帧重同步、双缓冲连续播放示例；内置流与 FAT/SD/USB 文件播放均已上板验证 |
+| VE H.264 I/P/B 帧 | verified | [解码接口](include/zephyr/drivers/video/suniv_ve_h264.h)，逐行 8 位 4:2:0，多切片，输出 MB32 分块 NV12。参见[色度限制](drivers/video/README.zh-CN.md#h264-解码范围) |
+| VE Video M2M | verified | 可选的 Zephyr 视频队列，支持基线 JPEG、H.264、MB32 输出与只读 AVC 帧引用。 |
 | Watchdog | verified | 1..16 s |
 | Boot mailbox | verified | `fel`，`bootinfo` |
 | USB device (MUSB) | verified | HS，CDC/MSC/HID |
 | USB host (MUSB) | verified | HS；MSC/FAT32（MSC class 与 disk bridge 在 [zephyr-components](https://github.com/Evlers/zephyr-components)） |
+
+VE 驱动的详细说明（缓存维护、Zephyr Video M2M 队列用法、缓冲预算、H.264
+解码范围及 VE 0x1663 色度限制）见
+[drivers/video/README.zh-CN.md](drivers/video/README.zh-CN.md)。
 
 还没有驱动的模块见下表。
 
@@ -62,7 +68,6 @@ Allwinner **suniv** 系列（F1C100s / F1C200s，ARM926EJ-S，ARMv5TEJ）的
 | --- | --- |
 | 显示扩展 | i8080、TV CVBS、DE 回写 |
 | 视频输入 | CSI、CVBS/TVD |
-| 视频编解码 | H.264 解码前端 |
 | 音频扩展 | I2S/PCM、OWA/S/PDIF |
 | 输入 | CIR 接收 |
 | 其他 | 智能卡（RSBTM） |
