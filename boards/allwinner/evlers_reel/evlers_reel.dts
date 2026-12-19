@@ -394,7 +394,7 @@
 	pixelclk-active-falling;
 	/* Panel control self-initializes; only the backlight is referenced. */
 	backlight = <&backlight>;
-	default-brightness = <128>;
+	default-brightness = <255>;
 	/*
 	 * Dedicated DDMA channel 4.  NDMA 0/1 are SPI0 RX/TX and NDMA 2/3 are
 	 * codec TX/RX, so the display copy must not share NDMA 0.
