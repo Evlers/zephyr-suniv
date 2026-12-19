@@ -142,6 +142,16 @@ config CODEC_SUNIV_INIT_PRIORITY
 
 endif # CODEC_SUNIV
 
+config SUNIV_VIDEO_BULK_CACHE
+	bool "Use ARM926 whole-cache clean for large video transfers"
+	depends on CPU_ARM926EJ_S && DCACHE && !SMP && (VIDEO_SUNIV || DISPLAY_SUNIV_FE)
+	default y
+	help
+	  Use test-and-clean operations for large VE and DEFE buffers to
+	  avoid walking every 32-byte line in multi-megabyte images. These
+	  operations can evict unrelated cache lines. Disable for systems
+	  requiring range-only cache maintenance.
+
 config VIDEO_SUNIV
 	bool "Allwinner suniv video engine (VE)"
 	default y

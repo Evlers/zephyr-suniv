@@ -35,6 +35,7 @@
 #include <zephyr/sys/util.h>
 
 #include "suniv_ve_jpeg_parse.h"
+#include <suniv_video_cache.h>
 #include "suniv_ve_priv.h"
 
 LOG_MODULE_DECLARE(suniv_ve, LOG_LEVEL_INF);
@@ -275,7 +276,7 @@ int suniv_ve_jpeg_decode(const struct device *dev,
 	 * cache failure affects every frame, not just this bitstream.
 	 */
 	if (IS_ENABLED(CONFIG_DCACHE) &&
-	    (sys_cache_data_flush_range(dst, need) != 0 ||
+	    (suniv_video_clean(dst, need) != 0 ||
 	     sys_cache_data_flush_range((void *)src, src_len) != 0)) {
 		ret = -EFAULT;
 		goto out;
@@ -378,7 +379,7 @@ int suniv_ve_jpeg_decode(const struct device *dev,
 	}
 
 	if (IS_ENABLED(CONFIG_DCACHE) &&
-	    sys_cache_data_invd_range(dst, need) != 0) {
+	    suniv_video_acquire(dst, need) != 0) {
 		ret = -EFAULT;
 		goto out;
 	}
