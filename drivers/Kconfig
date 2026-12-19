@@ -166,6 +166,14 @@ config VIDEO_SUNIV
 	  The baseline JPEG decoder writes MB32 tiled NV12 or NV16 into
 	  caller memory.
 
+config VIDEO_SUNIV_H264
+	bool "Suniv VE H.264 picture decoder"
+	depends on VIDEO_SUNIV
+	help
+	  Enable progressive AVC I/P/B decoding to tiled NV12. The application
+	  supplies complete NAL units and a session arena for the reference
+	  pictures, motion vectors, bitstream and scratch memory.
+
 config DISPLAY_SUNIV
 	bool "Allwinner suniv DE1.0 + TCON RGB display"
 	default y

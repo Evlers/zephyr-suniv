@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * Allwinner suniv video engine (VE) initialization, interrupts and reset.
- * The JPEG/MJPEG decoder shares this engine and its completion semaphore.
+ * The JPEG/MJPEG and H.264 decoders share this engine and its completion semaphore.
  *
  * Register-level references:
  * - F1C200s user manual 3.2.5.4 (PLL_VE), 3.2.5.10/3.2.5.18/3.2.5.26
@@ -40,24 +40,32 @@ static void suniv_ve_isr(const void *arg)
 	const struct device *dev = arg;
 	const struct suniv_ve_config *cfg = dev->config;
 	struct suniv_ve_data *data = dev->data;
+	uint32_t sr = VE_DEC_MPEG_STATUS;
+	uint32_t cr = VE_DEC_MPEG_CTRL;
+	uint32_t mask = VE_DEC_MPEG_CTRL_IRQ_MASK;
+	uint32_t pending = VE_DEC_MPEG_STATUS_CHECK_MASK;
 	uint32_t status;
 	uint32_t ctrl;
 
 	atomic_inc(&data->irq_count);
-
-	status = sys_read32(cfg->base + VE_DEC_MPEG_STATUS) &
-		 VE_DEC_MPEG_STATUS_CHECK_MASK;
-	if (status == 0U) {
+	if (IS_ENABLED(CONFIG_VIDEO_SUNIV_H264) &&
+	    (sys_read32(cfg->base + VE_MODE_REG) & 7U) == VE_MODE_DEC_H264) {
+		sr = VE_AVC_STATUS;
+		cr = VE_AVC_CTRL;
+		mask = VE_AVC_IRQ_MASK;
+		pending = VE_AVC_IRQ_MASK;
+	}
+	status = sys_read32(cfg->base + sr) & pending;
+	if (!status) {
 		return;
 	}
-
-	/* Acknowledge by writing the pending bits back and disarm the engine
-	 * interrupt while the decode thread handles the result. */
-	sys_write32(status, cfg->base + VE_DEC_MPEG_STATUS);
-	ctrl = sys_read32(cfg->base + VE_DEC_MPEG_CTRL);
-	sys_write32(ctrl & ~VE_DEC_MPEG_CTRL_IRQ_MASK,
-		    cfg->base + VE_DEC_MPEG_CTRL);
-
+	/* A stale pending IRQ must not complete an unarmed transaction. */
+	ctrl = sys_read32(cfg->base + cr);
+	sys_write32(status, cfg->base + sr);
+	if (!(ctrl & mask)) {
+		return;
+	}
+	sys_write32(ctrl & ~mask, cfg->base + cr);
 	data->irq_status = status;
 	k_sem_give(&data->irq_sem);
 }

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * Internal definitions shared between the suniv video engine bring-up
- * (suniv_ve.c) and the JPEG decode front end (suniv_ve_jpeg.c).
+ * (suniv_ve.c) and the JPEG and H.264 decode front ends.
  */
 
 #ifndef ZEPHYR_DRIVERS_VIDEO_SUNIV_VE_PRIV_H_
@@ -42,7 +42,16 @@ struct suniv_ve_data {
 	uint32_t irq_status;
 };
 
-/* Reset the VE block; caller must hold suniv_ve_data.lock. */
+/**
+ * @brief Reset the engine and discard pending completions.
+ *
+ * The caller must hold the engine mutex. A failed reset leaves IRQs disabled.
+ *
+ * @param dev Suniv VE device.
+ *
+ * @retval 0 Engine ready.
+ * @return Negative reset or version check error on failure.
+ */
 int suniv_ve_reset_hw(const struct device *dev);
 
 /* VE registers (offsets from the VE base, F1C200s memory map). */
@@ -61,6 +70,14 @@ int suniv_ve_reset_hw(const struct device *dev);
 #define VE_PRIMARY_OUT_FMT_TILED_32_NV12 (0x00U << 4)
 #define VE_VERSION_REG			0xf0U
 #define VE_VERSION_SHIFT		16U
+
+/* The shared interrupt uses a different register bank in AVC mode. */
+#define VE_AVC_CTRL			0x220U
+#define VE_AVC_STATUS			0x228U
+#define VE_AVC_DONE			BIT(0)
+#define VE_AVC_ERROR			BIT(1)
+#define VE_AVC_STARVED			BIT(2)
+#define VE_AVC_IRQ_MASK			(VE_AVC_DONE | VE_AVC_ERROR | VE_AVC_STARVED)
 
 /* MPEG/JPEG decode engine registers (base 0x100, mainline cedrus layout). */
 #define VE_DEC_MPEG_CTRL		(0x100U + 0x14U)
