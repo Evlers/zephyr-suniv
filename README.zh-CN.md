@@ -11,6 +11,33 @@ Allwinner **suniv** 系列（F1C100s / F1C200s，ARM926EJ-S，ARMv5TEJ）的
 构建和烧录流程见
 [suniv-zephyr-meta](https://github.com/Evlers/suniv-zephyr-meta)。
 
+## 目录
+
+```text
+zephyr-suniv/
+├── zephyr/module.yml          # Zephyr module 根目录（board/soc/dts）
+├── boards/allwinner/          # 板级定义
+├── doc/video/                 # VE 驱动说明与分层图
+├── soc/allwinner/suniv/       # SoC 公共代码和 Kconfig
+│   ├── soc.yml                # SoC 元数据
+│   ├── Kconfig.soc            # SoC 功能配置
+│   ├── Kconfig.defconfig      # SoC 默认配置
+│   ├── soc.c                  # SoC 早期初始化
+│   ├── soc.h                  # SoC 接口
+│   └── pinctrl_soc.h          # pinctrl 定义
+├── drivers/                   # 按外设类别划分的驱动
+├── dts/
+│   ├── arm/allwinner/suniv/
+│   │   ├── f1c100s.dtsi       # 公共 F1C100s/F1C200s SoC
+│   │   └── f1c200s.dtsi       # F1C200s 64 MiB DRAM 覆盖
+│   └── bindings/              # devicetree binding
+├── include/zephyr/dt-bindings/ # 公共 DT 宏
+└── patches/
+    ├── apply.py               # 所有补丁系列共用的运行器
+    ├── series                 # apply.py 使用的系列顺序
+    └── arm9/                  # Zephyr v4.5 的 ARM9 补丁系列
+```
+
 ## 支持情况
 
 状态说明：`verified` 表示已在硬件验证；`implemented` 表示代码已实现但尚未
@@ -47,7 +74,7 @@ Allwinner **suniv** 系列（F1C100s / F1C200s，ARM926EJ-S，ARMv5TEJ）的
 | 音频 codec | verified | 内部 DAC/ADC |
 | 视频引擎 (VE) | verified | 已完成 bring-up：PLL_VE 312 MHz、bus/mod/DRAM 时钟门控、复位、SRAM C1、IRQ 34，`VE_VERSION 0x1663`；baseline JPEG 解码（4:2:0/4:2:2/4:4:4 输出 MB32 tiled NV12/NV16） |
 | VE MJPEG 连续播放 | verified | 帧边界扫描、默认 Huffman 表、损坏/截断帧重同步、双缓冲连续播放示例；内置流与 FAT/SD/USB 文件播放均已上板验证 |
-| VE H.264 I/P/B 帧 | verified | [解码接口](include/zephyr/drivers/video/suniv_ve_h264.h)，逐行 8 位 4:2:0，多切片，输出 MB32 分块 NV12。参见[色度限制](drivers/video/README.zh-CN.md#h264-解码范围) |
+| VE H.264 I/P/B 帧 | verified | [解码接口](include/zephyr/drivers/video/suniv_ve_h264.h)，逐行 8 位 4:2:0，多切片，输出 MB32 分块 NV12。参见[色度限制](doc/video/README.zh-CN.md#h264-解码范围) |
 | VE Video M2M | verified | 可选的 Zephyr 视频队列，支持基线 JPEG、H.264、MB32 输出与只读 AVC 帧引用。 |
 | Watchdog | verified | 1..16 s |
 | Boot mailbox | verified | `fel`，`bootinfo` |
@@ -56,7 +83,7 @@ Allwinner **suniv** 系列（F1C100s / F1C200s，ARM926EJ-S，ARMv5TEJ）的
 
 VE 驱动的详细说明（缓存维护、Zephyr Video M2M 队列用法、缓冲预算、H.264
 解码范围及 VE 0x1663 色度限制）见
-[drivers/video/README.zh-CN.md](drivers/video/README.zh-CN.md)。
+[doc/video/README.zh-CN.md](doc/video/README.zh-CN.md)。
 
 还没有驱动的模块见下表。
 
@@ -71,32 +98,6 @@ VE 驱动的详细说明（缓存维护、Zephyr Video M2M 队列用法、缓冲
 | 音频扩展 | I2S/PCM、OWA/S/PDIF |
 | 输入 | CIR 接收 |
 | 其他 | 智能卡（RSBTM） |
-
-## 目录
-
-```text
-zephyr-suniv/
-├── zephyr/module.yml          # Zephyr module 根目录（board/soc/dts）
-├── boards/allwinner/          # 板级定义
-├── soc/allwinner/suniv/       # SoC 公共代码和 Kconfig
-│   ├── soc.yml                # SoC 元数据
-│   ├── Kconfig.soc            # SoC 功能配置
-│   ├── Kconfig.defconfig      # SoC 默认配置
-│   ├── soc.c                  # SoC 早期初始化
-│   ├── soc.h                  # SoC 接口
-│   └── pinctrl_soc.h          # pinctrl 定义
-├── drivers/                   # 按外设类别划分的驱动
-├── dts/
-│   ├── arm/allwinner/suniv/
-│   │   ├── f1c100s.dtsi       # 公共 F1C100s/F1C200s SoC
-│   │   └── f1c200s.dtsi       # F1C200s 64 MiB DRAM 覆盖
-│   └── bindings/              # devicetree binding
-├── include/zephyr/dt-bindings/ # 公共 DT 宏
-└── patches/
-    ├── apply.py               # 所有补丁系列共用的运行器
-    ├── series                 # apply.py 使用的系列顺序
-    └── arm9/                  # Zephyr v4.5 的 ARM9 补丁系列
-```
 
 ## 模块
 

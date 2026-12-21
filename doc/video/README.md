@@ -1,5 +1,28 @@
 # Video engine (VE) driver
 
+## Interface layers and call paths
+
+![Video driver layers](video-layers.svg)
+
+The video driver exposes two call paths over one shared `suniv_ve` native
+engine implementation:
+
+- **Standard Zephyr Video path (M2M)**: callers use the `video_*` queue API on
+  the `ve_video` device, implemented by the `suniv_ve_video` adapter. The
+  driver owns the static decode workspace; applications supply the negotiated
+  input and output buffers (`video_buffer`). Use this path for streaming decode
+  and generic Video API clients; see the section below for the protocol.
+- **Native VE API path**: callers include `suniv_ve.h`, `suniv_ve_h264.h` and
+  `suniv_ve_mjpeg.h` directly, provide their own contiguous DDR workspace, and
+  can use `suniv_ve_h264_probe()`, `suniv_ve_reset()`, `suniv_ve_get_info()`,
+  single-frame JPEG decode and MJPEG frame scanning. Use this path for driver
+  validation, diagnostics and other cases that need these low-level controls.
+
+The M2M adapter is not a second decoder implementation: it calls
+`suniv_ve_jpeg_decode()` and `suniv_ve_h264_*` internally and shares the VE
+hardware, cache maintenance and reset logic with direct callers. When
+`CONFIG_VIDEO_SUNIV_M2M` is disabled, only the native path is built.
+
 ## Video DMA cache maintenance
 
 On single-core ARM926EJ-S with data caching enabled, `CONFIG_SUNIV_VIDEO_BULK_CACHE`

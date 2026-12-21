@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 480" width="680" height="480" role="img" aria-labelledby="ve-layers-title ve-layers-desc">
+<title id="ve-layers-title">zephyr-suniv 视频驱动分层</title>
+<desc id="ve-layers-desc">Zephyr Video 客户端经 M2M 适配层调用原生 VE 引擎 API；原生 API 调用者直接调用 suniv_ve 原生引擎，M2M 适配层内部也调用同一层；最下方为 VE 硬件。</desc>
+<defs>
+  <marker id="ve-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+    <path d="M2 1L8 5L2 9" fill="none" stroke="#5F5E5A" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </marker>
+</defs>
+
+<rect x="0" y="0" width="680" height="480" rx="14" fill="#FFFFFF"/>
+
+<g font-family="'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', sans-serif">
+  <text x="50" y="52" font-size="12" fill="#5F5E5A">调用方</text>
+  <rect x="50" y="60" width="285" height="56" rx="10" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/>
+  <text x="192.5" y="79" text-anchor="middle" dominant-baseline="central" font-size="14" font-weight="500" fill="#042C53">Zephyr Video 客户端</text>
+  <text x="192.5" y="101" text-anchor="middle" dominant-baseline="central" font-size="12" fill="#0C447C">标准 video_* 队列</text>
+  <rect x="350" y="60" width="285" height="56" rx="10" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
+  <text x="492.5" y="79" text-anchor="middle" dominant-baseline="central" font-size="14" font-weight="500" fill="#2C2C2A">原生 API 调用者</text>
+  <text x="492.5" y="101" text-anchor="middle" dominant-baseline="central" font-size="12" fill="#5F5E5A">驱动验证与诊断</text>
+
+  <text x="50" y="144" font-size="12" fill="#5F5E5A">M2M 适配层</text>
+  <rect x="50" y="152" width="285" height="74" rx="10" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/>
+  <text x="192.5" y="173" text-anchor="middle" dominant-baseline="central" font-size="14" font-weight="500" fill="#042C53">suniv_ve_video（M2M 适配）</text>
+  <text x="192.5" y="195" text-anchor="middle" dominant-baseline="central" font-size="12" fill="#0C447C">Zephyr video API + Suniv 扩展</text>
+  <text x="192.5" y="212" text-anchor="middle" dominant-baseline="central" font-size="12" fill="#0C447C">驱动静态 arena · video_buffer 池</text>
+
+  <path d="M192.5 116 V150" fill="none" stroke="#5F5E5A" stroke-width="1.5" marker-end="url(#ve-arrow)"/>
+  <path d="M492.5 116 V268" fill="none" stroke="#5F5E5A" stroke-width="1.5" marker-end="url(#ve-arrow)"/>
+  <text x="500" y="190" font-size="12" fill="#5F5E5A">直接调用 suniv_ve_*()</text>
+
+  <text x="50" y="262" font-size="12" fill="#5F5E5A">原生引擎层（核心）</text>
+  <path d="M192.5 226 V268" fill="none" stroke="#5F5E5A" stroke-width="1.5" marker-end="url(#ve-arrow)"/>
+  <text x="200" y="250" font-size="12" fill="#5F5E5A">内部调用 suniv_ve_*()</text>
+
+  <rect x="50" y="270" width="585" height="84" rx="10" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/>
+  <text x="342.5" y="289" text-anchor="middle" dominant-baseline="central" font-size="14" font-weight="500" fill="#042C53">suniv_ve 原生引擎 API 与核心实现</text>
+  <text x="342.5" y="309" text-anchor="middle" dominant-baseline="central" font-size="12" fill="#0C447C">接口：suniv_ve.h · suniv_ve_h264.h · suniv_ve_mjpeg.h</text>
+  <text x="342.5" y="327" text-anchor="middle" dominant-baseline="central" font-size="12" fill="#0C447C">实现：suniv_ve.c · suniv_ve_jpeg.c · suniv_ve_h264.c · suniv_ve_mjpeg.c</text>
+  <text x="342.5" y="344" text-anchor="middle" dominant-baseline="central" font-size="12" fill="#0C447C">M2M 适配层与直接调用者都使用这一层</text>
+
+  <path d="M342.5 354 V400" fill="none" stroke="#5F5E5A" stroke-width="1.5" marker-end="url(#ve-arrow)"/>
+
+  <rect x="50" y="402" width="585" height="58" rx="12" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
+  <text x="342.5" y="424" text-anchor="middle" dominant-baseline="central" font-size="14" font-weight="500" fill="#2C2C2A">硬件：VE 解码引擎</text>
+  <text x="342.5" y="444" text-anchor="middle" dominant-baseline="central" font-size="12" fill="#5F5E5A">寄存器、DMA、时钟/复位与中断</text>
+</g>
+</svg>

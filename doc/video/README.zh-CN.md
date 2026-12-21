@@ -1,5 +1,25 @@
 # 视频引擎（VE）驱动
 
+## 接口分层与两种调用路径
+
+![视频驱动分层](video-layers.svg)
+
+本驱动有两条调用路径，底层共用同一个 `suniv_ve` 原生引擎实现：
+
+- **标准 Zephyr Video 路径（M2M）**：调用方通过 `video_*` 队列接口使用
+  `ve_video` 设备，由 `suniv_ve_video` 适配层实现。驱动持有静态解码工作区，
+  应用负责提供协商后的输入和输出缓冲（`video_buffer`）。流式解码和通用
+  Video API 客户端使用这条路径，接口细节见下文。
+- **原生 VE API 路径**：调用方直接包含 `suniv_ve.h`、`suniv_ve_h264.h`、
+  `suniv_ve_mjpeg.h`，自行提供连续 DDR 工作区，并可使用
+  `suniv_ve_h264_probe()`、`suniv_ve_reset()`、`suniv_ve_get_info()`、
+  单帧 JPEG 解码和 MJPEG 帧扫描。驱动验证、诊断及需要上述底层控制的场景
+  使用这条路径。
+
+M2M 适配层不是另一套解码实现：它内部调用 `suniv_ve_jpeg_decode()` 和
+`suniv_ve_h264_*`，与直接调用者共享 VE 硬件、缓存维护和复位逻辑。没有
+启用 `CONFIG_VIDEO_SUNIV_M2M` 时，仅原生路径编译进镜像。
+
 ## 视频 DMA 缓存维护
 
 单核 ARM926EJ-S 开启数据缓存时，`CONFIG_SUNIV_VIDEO_BULK_CACHE` 默认使

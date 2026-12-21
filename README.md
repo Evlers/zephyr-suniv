@@ -12,6 +12,33 @@ This repository is part of the **suniv Zephyr workspace**: see
 [suniv-zephyr-meta](https://github.com/Evlers/suniv-zephyr-meta) for the west
 manifest, environment setup and the complete build and flashing workflow.
 
+## Layout
+
+```text
+zephyr-suniv/
+├── zephyr/module.yml          # Zephyr module roots (board/soc/dts)
+├── boards/allwinner/          # board definitions
+├── doc/video/                 # video engine driver guide and layer diagram
+├── soc/allwinner/suniv/       # SoC common code and Kconfig
+│   ├── soc.yml                # SoC metadata
+│   ├── Kconfig.soc            # SoC feature symbols
+│   ├── Kconfig.defconfig      # SoC defaults
+│   ├── soc.c                  # early SoC initialization
+│   ├── soc.h                  # SoC interface
+│   └── pinctrl_soc.h          # pinctrl definitions
+├── drivers/                   # peripheral drivers by class
+├── dts/
+│   ├── arm/allwinner/suniv/
+│   │   ├── f1c100s.dtsi       # common F1C100s/F1C200s SoC
+│   │   └── f1c200s.dtsi       # F1C200s 64 MiB DRAM override
+│   └── bindings/              # devicetree bindings
+├── include/zephyr/dt-bindings/ # public DT macros
+└── patches/
+    ├── apply.py               # shared runner for every series
+    ├── series                 # series order used by apply.py
+    └── arm9/                  # ARM9 patch series for Zephyr v4.5
+```
+
 ## Support
 
 Status: `verified` means tested on hardware; `implemented` means code is
@@ -49,7 +76,7 @@ yet.
 | Audio codec | verified | internal DAC/ADC |
 | Video engine (VE) | verified | bring-up: PLL_VE 312 MHz, bus/mod/DRAM gates, reset, SRAM C1, IRQ 34, `VE_VERSION 0x1663`; baseline JPEG decode (4:2:0/4:2:2/4:4:4 to MB32 tiled NV12/NV16) |
 | VE MJPEG streaming | verified | frame boundary scanner, default Huffman tables, corrupt/truncated resync, double-buffered continuous playback example; built-in streams and FAT/SD/USB file playback verified on hardware |
-| VE H.264 I/P/B pictures | verified | [Decoder API](include/zephyr/drivers/video/suniv_ve_h264.h) for progressive 8-bit 4:2:0, multiple slices and MB32 tiled NV12 output. See the [chroma limitation](drivers/video/README.md#h264-decoding-scope). |
+| VE H.264 I/P/B pictures | verified | [Decoder API](include/zephyr/drivers/video/suniv_ve_h264.h) for progressive 8-bit 4:2:0, multiple slices and MB32 tiled NV12 output. See the [chroma limitation](doc/video/README.md#h264-decoding-scope). |
 | VE Video M2M | verified | Optional Zephyr video queues for baseline JPEG and H.264 with MB32 output and read-only AVC surfaces. |
 | Watchdog | verified | 1..16 s |
 | Boot mailbox | verified | `fel`, `bootinfo` |
@@ -58,7 +85,7 @@ yet.
 
 Detailed VE driver documentation (cache maintenance, Zephyr Video M2M queue use,
 buffer sizing, H.264 scope and the VE 0x1663 chroma limitation):
-[drivers/video/README.md](drivers/video/README.md).
+[doc/video/README.md](doc/video/README.md).
 
 Blocks without a driver yet are listed below.
 
@@ -73,32 +100,6 @@ These SoC blocks do not have a driver in this repository yet.
 | Audio extras | I2S/PCM, OWA/S/PDIF |
 | Input | CIR receiver |
 | Other | smart card (RSBTM) |
-
-## Layout
-
-```text
-zephyr-suniv/
-├── zephyr/module.yml          # Zephyr module roots (board/soc/dts)
-├── boards/allwinner/          # board definitions
-├── soc/allwinner/suniv/       # SoC common code and Kconfig
-│   ├── soc.yml                # SoC metadata
-│   ├── Kconfig.soc            # SoC feature symbols
-│   ├── Kconfig.defconfig      # SoC defaults
-│   ├── soc.c                  # early SoC initialization
-│   ├── soc.h                  # SoC interface
-│   └── pinctrl_soc.h          # pinctrl definitions
-├── drivers/                   # peripheral drivers by class
-├── dts/
-│   ├── arm/allwinner/suniv/
-│   │   ├── f1c100s.dtsi       # common F1C100s/F1C200s SoC
-│   │   └── f1c200s.dtsi       # F1C200s 64 MiB DRAM override
-│   └── bindings/              # devicetree bindings
-├── include/zephyr/dt-bindings/ # public DT macros
-└── patches/
-    ├── apply.py               # shared runner for every series
-    ├── series                 # series order used by apply.py
-    └── arm9/                  # ARM9 patch series for Zephyr v4.5
-```
 
 ## Module
 
