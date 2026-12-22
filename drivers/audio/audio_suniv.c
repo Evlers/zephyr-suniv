@@ -138,6 +138,7 @@ struct suniv_codec_data {
 	struct suniv_dma_ctx rx_ctx;
 	const struct device *dev;
 
+	audio_codec_error_callback_t error_cb;
 	audio_codec_tx_done_callback_t tx_done;
 	void *tx_done_user_data;
 	audio_codec_rx_done_callback_t rx_done;
@@ -510,31 +511,40 @@ static int codec_tx_start_next_locked(struct suniv_codec_data *data)
 static void codec_tx_work_handler(struct k_work *work)
 {
 	struct suniv_codec_data *data = CONTAINER_OF(work, struct suniv_codec_data, tx_work);
-	bool call_done = false;
+	audio_codec_error_callback_t error = NULL;
+	audio_codec_tx_done_callback_t done = NULL;
+	void *user = NULL;
 
 	k_mutex_lock(&data->lock, K_FOREVER);
 	if (data->tx_event_epoch != data->tx_epoch || data->tx_active >= 2U) {
 		k_mutex_unlock(&data->lock);
 		return;
 	}
-	if (data->tx_active < 2U) {
-		uint8_t slot = data->tx_active;
+	codec_collect_fifo_errors(data->dev);
+	data->tx_active = 2U;
+	data->tx_blocks++;
+	bool failed = data->tx_status != DMA_STATUS_COMPLETE;
 
-		codec_collect_fifo_errors(data->dev);
-		data->tx_active = 2U;
-		data->tx_blocks++;
-		if (data->tx_status != DMA_STATUS_COMPLETE) {
-			data->tx_errors++;
-		} else {
-			call_done = true;
-		}
-		(void)codec_tx_start_next_locked(data);
-		ARG_UNUSED(slot);
+	if (failed) {
+		data->tx_errors++;
+	} else {
+		failed = codec_tx_start_next_locked(data) != 0;
+	}
+	if (failed) {
+		data->tx_running = false;
+		data->tx_ready = 0;
+		codec_update(data->dev, AC_DAC_FIFOC, DAC_DRQ_EN, 0U);
+		error = data->error_cb;
+	} else {
+		done = data->tx_done;
+		user = data->tx_done_user_data;
 	}
 	k_mutex_unlock(&data->lock);
 
-	if (call_done && data->tx_done != NULL) {
-		data->tx_done(data->dev, data->tx_done_user_data);
+	if (error) {
+		error(data->dev, SUNIV_CODEC_ERROR_TX_DMA);
+	} else if (done) {
+		done(data->dev, user);
 	}
 }
 
@@ -585,10 +595,12 @@ static void codec_rx_work_handler(struct k_work *work)
 		sys_cache_data_invd_range(buf, len);
 	}
 	codec_collect_fifo_errors(data->dev);
-	k_mutex_unlock(&data->lock);
+	audio_codec_rx_done_callback_t done = data->rx_done;
+	void *user = data->rx_done_user_data;
 
-	if (call_done && data->rx_done != NULL) {
-		data->rx_done(data->dev, buf, len, data->rx_done_user_data);
+	k_mutex_unlock(&data->lock);
+	if (call_done && done) {
+		done(data->dev, buf, len, user);
 	}
 }
 
@@ -970,6 +982,16 @@ static int codec_clear_errors(const struct device *dev)
 	return 0;
 }
 
+static int codec_register_error_callback(const struct device *dev, audio_codec_error_callback_t cb)
+{
+	struct suniv_codec_data *data = dev->data;
+
+	k_mutex_lock(&data->lock, K_FOREVER);
+	data->error_cb = cb;
+	k_mutex_unlock(&data->lock);
+	return 0;
+}
+
 static int codec_register_done_callback(const struct device *dev,
 					audio_codec_tx_done_callback_t tx_cb,
 					void *tx_user,
@@ -978,10 +1000,12 @@ static int codec_register_done_callback(const struct device *dev,
 {
 	struct suniv_codec_data *data = dev->data;
 
+	k_mutex_lock(&data->lock, K_FOREVER);
 	data->tx_done = tx_cb;
 	data->tx_done_user_data = tx_user;
 	data->rx_done = rx_cb;
 	data->rx_done_user_data = rx_user;
+	k_mutex_unlock(&data->lock);
 	return 0;
 }
 
@@ -1017,6 +1041,7 @@ static DEVICE_API(audio_codec, codec_api) = {
 	.start = codec_start,
 	.stop = codec_stop,
 	.write = codec_stream_write,
+	.register_error_callback = codec_register_error_callback,
 	.register_done_callback = codec_register_done_callback,
 };
 

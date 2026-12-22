@@ -12,6 +12,10 @@
 
 #include <stdint.h>
 #include <zephyr/device.h>
+#include <zephyr/sys/util.h>
+
+/** TX transfer or rearm failure reported through the codec error callback. */
+#define SUNIV_CODEC_ERROR_TX_DMA BIT(16)
 
 struct suniv_codec_stats {
 	uint32_t tx_blocks;
@@ -25,6 +29,17 @@ struct suniv_codec_stats {
 	bool rx_running;
 };
 
+/**
+ * @brief Read cumulative codec transfer counters and stream state.
+ *
+ * Call from thread context. The driver takes the codec mutex while copying the counters.
+ *
+ * @param dev Suniv audio codec device.
+ * @param[out] stats Destination for the snapshot.
+ *
+ * @retval 0 The snapshot was copied.
+ * @retval -EINVAL Either dev or stats is NULL.
+ */
 int suniv_codec_get_stats(const struct device *dev, struct suniv_codec_stats *stats);
 
 #endif /* ZEPHYR_DRIVERS_AUDIO_SUNIV_CODEC_H_ */
