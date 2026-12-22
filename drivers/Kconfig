@@ -136,6 +136,57 @@ config CODEC_SUNIV_BLOCK_SIZE
 	help
 	  Used when audio_codec_cfg.dai_cfg.pcm.block_size is zero.
 
+config CODEC_SUNIV_DAC_DVOL
+	int "DAC digital volume attenuation (AC_DAC_DPC.DVOL)"
+	default 0
+	range 0 63
+	help
+	  6-bit digital attenuation programmed at init. 0 is 0 dB (maximum
+	  digital level); each step adds about 1.16 dB, so 63 is about -73 dB.
+
+	  Keep 0 dB: additional digital attenuation lowers the signal at the
+	  DAC and requires more analog headphone gain for the same loudness,
+	  which raises the noise floor at low output levels.
+
+config CODEC_SUNIV_DAC_HPF
+	bool "Enable the DAC digital high-pass filter"
+	default y
+	help
+	  Set HPF_EN (AC_DAC_DPC bit 18) at init to remove DC offset from the
+	  DAC output.
+
+config CODEC_SUNIV_DEFAULT_VOLUME
+	int "Default output volume"
+	default 50
+	range 0 100
+	help
+	  Output volume cached at init before the application changes it.
+	  The value is mapped linearly to the analog headphone gain field
+	  DAC_MIXER_CTRL.HP_VOL (0..63).
+
+config CODEC_SUNIV_ADC_INPUT_GAIN
+	int "Default ADC input gain"
+	default 4
+	range 0 7
+	help
+	  Initial ADC_MIXER_CTRL.ADC_IN_GAIN_CTL value. The application can
+	  change it at runtime through AUDIO_PROPERTY_INPUT_VOLUME.
+
+config CODEC_SUNIV_MIC_BOOST
+	bool "Enable the microphone boost amplifier"
+	default y
+	help
+	  Set ADC_MIXER_CTRL.MIC_BST_AMP_EN at init.
+
+config CODEC_SUNIV_MIC_BOOST_GAIN
+	int "Default microphone boost gain"
+	default 3
+	range 0 7
+	help
+	  Gain of the microphone boost amplifier
+	  (ADC_MIXER_CTRL.MIC_BST_GAIN). Used when CODEC_SUNIV_MIC_BOOST is
+	  enabled.
+
 config CODEC_SUNIV_INIT_PRIORITY
 	int "Allwinner suniv codec init priority"
 	default 60

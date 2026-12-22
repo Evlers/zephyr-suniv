@@ -49,6 +49,7 @@ LOG_MODULE_REGISTER(audio_suniv, CONFIG_AUDIO_CODEC_LOG_LEVEL);
 #define DAC_EN			BIT(31)
 #define DAC_DVOL_SHIFT		12U
 #define DAC_DVOL_MASK		GENMASK(17, 12)
+#define DAC_HPF_EN		BIT(18)
 #define DAC_FS_SHIFT		29U
 #define DAC_FS_MASK		GENMASK(31, 29)
 #define DAC_FIFO_MODE_SHIFT	24U
@@ -349,16 +350,22 @@ static void codec_apply_analog_defaults(const struct device *dev)
 		    DAC_MIX_L_DAC_UNMUTE | DAC_MIX_R_DAC_UNMUTE |
 		    (0x3fU & DAC_MIX_HP_VOL_MASK));
 	codec_reg_write(dev, AC_DAC_DPC,
-		    ((12U & 0x3fU) << DAC_DVOL_SHIFT) | BIT(18));
+		    (((uint32_t)CONFIG_CODEC_SUNIV_DAC_DVOL << DAC_DVOL_SHIFT) &
+		     DAC_DVOL_MASK) |
+		    (IS_ENABLED(CONFIG_CODEC_SUNIV_DAC_HPF) ? DAC_HPF_EN : 0U));
 	codec_reg_write(dev, AC_DAC_FIFOC,
 		    (DAC_FIFO_MODE_REPEAT << DAC_FIFO_MODE_SHIFT) | DAC_TX_TRIG_LEVEL);
 	codec_reg_write(dev, AC_DAC_FIFOS, DAC_FIFOS_TXE_INT | DAC_FIFOS_TXU_INT |
 				       DAC_FIFOS_TXO_INT);
 
-	/* MIC boost and ADC input gain, matching the reference BSP values. */
+	/* ADC input gain and MIC boost; defaults match the reference BSP. */
 	codec_reg_write(dev, ADC_MIXER_CTRL,
-		    ADC_MIX_ADC_EN | (4U << ADC_MIX_IN_GAIN_SHIFT) |
-		    (3U << ADC_MIX_MIC_BOOST_SHIFT) | ADC_MIX_MIC_BOOST_EN |
+		    ADC_MIX_ADC_EN |
+		    (((uint32_t)CONFIG_CODEC_SUNIV_ADC_INPUT_GAIN << ADC_MIX_IN_GAIN_SHIFT) &
+		     ADC_MIX_IN_GAIN_MASK) |
+		    (((uint32_t)CONFIG_CODEC_SUNIV_MIC_BOOST_GAIN << ADC_MIX_MIC_BOOST_SHIFT) &
+		     ADC_MIX_MIC_BOOST_MASK) |
+		    (IS_ENABLED(CONFIG_CODEC_SUNIV_MIC_BOOST) ? ADC_MIX_MIC_BOOST_EN : 0U) |
 		    ADC_MIX_MIC_MUTE);
 	codec_reg_write(dev, AC_ADC_FIFOC,
 		    ADC_RX_TRIG_LEVEL);
@@ -1064,7 +1071,7 @@ static int codec_init(const struct device *dev)
 	data->rx_ctx.tx = false;
 	data->tx_active = 2U;
 	data->rx_active = 2U;
-	data->volume = 50U;
+	data->volume = CONFIG_CODEC_SUNIV_DEFAULT_VOLUME;
 
 	if (!device_is_ready(cfg->clock_dev)) {
 		return -ENODEV;
