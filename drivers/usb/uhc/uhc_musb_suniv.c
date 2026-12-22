@@ -83,39 +83,20 @@ static void musb_port_reset_locked(const struct device *dev)
 		power, devctl, sys_read16(base + MUSB_FRAME), priv->speed);
 }
 
-/*
- * A hot-plug disconnect can clear DEVCTL.SESSION and return the OTG state
- * machine to B_IDLE. Re-create the boot-time host session before resetting
- * the port: end the stale session, pulse VBUS through the PHY, set the host
- * power bits and start a new session.
- */
-static int musb_host_session_restore(const struct device *dev)
+/* HM is unreliable on this core. Check both the role and the session. */
+static bool musb_host_session_active(uint8_t devctl)
+{
+	return (devctl & (MUSB_DEVCTL_BDEVICE | MUSB_DEVCTL_SESSION)) ==
+	       MUSB_DEVCTL_SESSION;
+}
+
+static int musb_host_session_start(const struct device *dev)
 {
 	const struct musb_uhc_config *cfg = dev->config;
 	mem_addr_t base = cfg->base;
-	uint32_t deadline;
+	uint8_t power = sys_read8(base + MUSB_POWER);
 	uint8_t devctl;
-	uint8_t power;
-	int ret;
 
-	devctl = sys_read8(base + MUSB_DEVCTL);
-	if ((devctl & (MUSB_DEVCTL_BDEVICE | MUSB_DEVCTL_SESSION)) ==
-	    MUSB_DEVCTL_SESSION) {
-		return 0;
-	}
-
-	LOG_DBG("restoring host session: DEVCTL %02x", devctl);
-
-	if ((devctl & MUSB_DEVCTL_SESSION) != 0U) {
-		sys_write8(devctl & ~MUSB_DEVCTL_SESSION, base + MUSB_DEVCTL);
-	}
-
-	ret = suniv_usb_phy_restore_host(cfg->phy);
-	if (ret != 0) {
-		return ret;
-	}
-
-	power = sys_read8(base + MUSB_POWER);
 	power &= ~(MUSB_POWER_SOFTCONN | MUSB_POWER_HSMODE |
 		   MUSB_POWER_RESET | MUSB_POWER_RESUME |
 		   MUSB_POWER_SUSPENDM);
@@ -125,17 +106,43 @@ static int musb_host_session_restore(const struct device *dev)
 	devctl = sys_read8(base + MUSB_DEVCTL);
 	sys_write8(devctl | MUSB_DEVCTL_SESSION, base + MUSB_DEVCTL);
 
-	deadline = k_uptime_get_32() + 200U;
-	while ((sys_read8(base + MUSB_DEVCTL) & MUSB_DEVCTL_BDEVICE) != 0U) {
-		if ((int32_t)(k_uptime_get_32() - deadline) >= 0) {
-			LOG_ERR("host session did not start, DEVCTL %02x",
-				sys_read8(base + MUSB_DEVCTL));
-			return -ETIMEDOUT;
-		}
-		k_msleep(1);
+	if (!WAIT_FOR(musb_host_session_active(sys_read8(base + MUSB_DEVCTL)),
+		      MUSB_SESSION_START_MS * USEC_PER_MSEC, k_msleep(1))) {
+		devctl = sys_read8(base + MUSB_DEVCTL);
+		LOG_ERR("host session timeout: ISCR %08x DEVCTL %02x POWER %02x",
+			sys_read32(cfg->phy_regs), devctl, sys_read8(base + MUSB_POWER));
+		sys_write8(devctl & ~MUSB_DEVCTL_SESSION, base + MUSB_DEVCTL);
+		return -ETIMEDOUT;
 	}
 
 	return 0;
+}
+
+/* Recover a lost session while the controller is enabled. Never reset
+ * the controller or reprogram its FIFOs on a live port.
+ */
+static int musb_host_session_restore(const struct device *dev)
+{
+	const struct musb_uhc_config *cfg = dev->config;
+	mem_addr_t base = cfg->base;
+	uint8_t devctl = sys_read8(base + MUSB_DEVCTL);
+	int ret;
+
+	if (musb_host_session_active(devctl)) {
+		return 0;
+	}
+
+	LOG_DBG("restoring host session: DEVCTL %02x", devctl);
+	if ((devctl & MUSB_DEVCTL_SESSION) != 0U) {
+		sys_write8(devctl & ~MUSB_DEVCTL_SESSION, base + MUSB_DEVCTL);
+	}
+
+	ret = suniv_usb_phy_restore_host(cfg->phy);
+	if (ret != 0) {
+		return ret;
+	}
+
+	return musb_host_session_start(dev);
 }
 
 /*
@@ -163,8 +170,7 @@ static void musb_session_work(struct k_work *work)
 	}
 
 	devctl = sys_read8(base + MUSB_DEVCTL);
-	if ((devctl & (MUSB_DEVCTL_BDEVICE | MUSB_DEVCTL_SESSION)) ==
-	    MUSB_DEVCTL_SESSION) {
+	if (musb_host_session_active(devctl)) {
 		goto reschedule;
 	}
 
@@ -185,8 +191,7 @@ static void musb_session_work(struct k_work *work)
 	atomic_set(&priv->vbuserr_retry, MUSB_VBUSERR_RETRY_COUNT);
 
 	devctl = sys_read8(base + MUSB_DEVCTL);
-	if ((devctl & (MUSB_DEVCTL_BDEVICE | MUSB_DEVCTL_SESSION)) ==
-	    MUSB_DEVCTL_SESSION &&
+	if (musb_host_session_active(devctl) &&
 	    (devctl & (MUSB_DEVCTL_FSDEV | MUSB_DEVCTL_LSDEV |
 		       MUSB_DEVCTL_HM)) != 0U) {
 		atomic_set_bit(&priv->flags, MUSB_UHC_CONNECT_PENDING);
@@ -203,6 +208,19 @@ reschedule:
 	uhc_unlock_internal(dev);
 }
 
+/* Keep the removal ahead of the next connection even if the bus queue is full. */
+static int musb_report_removal(const struct device *dev)
+{
+	struct musb_uhc_priv *priv = uhc_get_private(dev);
+	int ret = uhc_submit_event(dev, UHC_EVT_DEV_REMOVED, 0);
+
+	if (ret != 0) {
+		atomic_set_bit(&priv->flags, MUSB_UHC_REMOVED_PENDING);
+		(void)k_work_reschedule(&priv->port_work, K_TICKS(1));
+	}
+	return ret;
+}
+
 static void musb_port_work(struct k_work *work)
 {
 	struct k_work_delayable *dwork = k_work_delayable_from_work(work);
@@ -211,17 +229,17 @@ static void musb_port_work(struct k_work *work)
 	const struct device *dev = priv->dev;
 
 	(void)uhc_lock_internal(dev, K_FOREVER);
-	if (!uhc_is_initialized(dev) || !priv->enabled) {
+	if (!uhc_is_initialized(dev)) {
 		goto out;
 	}
 
 	if (atomic_test_and_clear_bit(&priv->flags,
 				      MUSB_UHC_REMOVED_PENDING)) {
 		atomic_clear_bit(&priv->flags, MUSB_UHC_CONNECTED);
-		musb_abort_all(dev);
-		if (uhc_submit_event(dev, UHC_EVT_DEV_REMOVED, 0) != 0) {
-			atomic_set_bit(&priv->flags, MUSB_UHC_REMOVED_PENDING);
-			(void)k_work_reschedule(&priv->port_work, K_TICKS(1));
+		if (priv->enabled) {
+			musb_abort_all(dev);
+		}
+		if (musb_report_removal(dev) != 0 || !priv->enabled) {
 			goto out;
 		}
 
@@ -239,8 +257,8 @@ static void musb_port_work(struct k_work *work)
 		goto out;
 	}
 
-	if (!atomic_test_and_clear_bit(&priv->flags,
-				       MUSB_UHC_CONNECT_PENDING)) {
+	if (!priv->enabled || !atomic_test_and_clear_bit(&priv->flags,
+						 MUSB_UHC_CONNECT_PENDING)) {
 		goto out;
 	}
 
@@ -317,9 +335,7 @@ static void musb_isr(const void *arg)
 	sys_write8(is, base + MUSB_IS);
 
 	uint8_t devctl = sys_read8(base + MUSB_DEVCTL);
-	bool session_lost = (devctl & (MUSB_DEVCTL_BDEVICE |
-				       MUSB_DEVCTL_SESSION)) !=
-			    MUSB_DEVCTL_SESSION;
+	bool session_lost = !musb_host_session_active(devctl);
 
 	if (musb_latch_port_event(priv, is, session_lost)) {
 		bool removed = atomic_test_bit(&priv->flags, MUSB_UHC_REMOVED_PENDING);
@@ -360,10 +376,40 @@ static void musb_isr(const void *arg)
 	}
 }
 
-static int musb_uhc_init(const struct device *dev)
+/* The PHY must already force the A-device role when reset is released. */
+static int musb_controller_reset(const struct device *dev)
 {
 	const struct musb_uhc_config *cfg = dev->config;
 	mem_addr_t base = cfg->base;
+	int ret;
+
+	ret = reset_line_assert_dt(&cfg->reset);
+	if (ret != 0) {
+		return ret;
+	}
+	k_msleep(1);
+	ret = reset_line_deassert_dt(&cfg->reset);
+	if (ret != 0) {
+		return ret;
+	}
+
+	musb_select_ch(base, 0);
+	sys_write8(0, base + MUSB_VEND0);
+	sys_write8(0, base + MUSB_FADDR);
+	sys_write8(0xff, base + MUSB_IS);
+	sys_write16(0xffff, base + MUSB_TXIS);
+	sys_write16(0xffff, base + MUSB_RXIS);
+	sys_write16(0, base + MUSB_TXIE);
+	sys_write16(0, base + MUSB_RXIE);
+	sys_write8(0, base + MUSB_IE);
+
+	return 0;
+}
+
+static int musb_uhc_init(const struct device *dev)
+{
+	const struct musb_uhc_config *cfg = dev->config;
+	struct musb_uhc_priv *priv = uhc_get_private(dev);
 	int ret;
 
 	if (!device_is_ready(cfg->clock_dev)) {
@@ -391,30 +437,17 @@ static int musb_uhc_init(const struct device *dev)
 		return ret;
 	}
 
-	ret = reset_line_assert_dt(&cfg->reset);
-	if (ret == 0) {
-		k_msleep(1);
-		ret = reset_line_deassert_dt(&cfg->reset);
-	}
+	ret = musb_controller_reset(dev);
 	if (ret != 0) {
 		suniv_usb_phy_release(cfg->phy, SUNIV_USB_PHY_HOST);
 		(void)clock_control_off(cfg->clock_dev, cfg->clock_id);
 		return ret;
 	}
-
-	musb_select_ch(base, 0);
-	sys_write8(0, base + MUSB_VEND0);
-	sys_write8(0, base + MUSB_FADDR);
-	sys_write8(0xff, base + MUSB_IS);
-	sys_write16(0xffff, base + MUSB_TXIS);
-	sys_write16(0xffff, base + MUSB_RXIS);
-	sys_write16(0, base + MUSB_TXIE);
-	sys_write16(0, base + MUSB_RXIE);
-	sys_write8(0, base + MUSB_IE);
+	priv->session_attempted = false;
 
 	LOG_INF("MUSB host init, EPINFO %02x RAMINFO %02x ISCR %08x DEVCTL %02x",
-		sys_read8(base + 0x78), sys_read8(base + 0x79),
-		sys_read32(cfg->phy_regs), sys_read8(base + MUSB_DEVCTL));
+		sys_read8(cfg->base + 0x78), sys_read8(cfg->base + 0x79),
+		sys_read32(cfg->phy_regs), sys_read8(cfg->base + MUSB_DEVCTL));
 
 	return 0;
 }
@@ -424,12 +457,32 @@ static int musb_uhc_enable(const struct device *dev)
 	const struct musb_uhc_config *cfg = dev->config;
 	struct musb_uhc_priv *priv = uhc_get_private(dev);
 	mem_addr_t base = cfg->base;
-	uint32_t deadline;
-	uint8_t power;
-	uint8_t devctl;
+	int ret;
 
+	if (atomic_test_bit(&priv->flags, MUSB_UHC_REMOVED_PENDING)) {
+		(void)k_work_reschedule(&priv->port_work, K_NO_WAIT);
+		return -EAGAIN;
+	}
 	atomic_clear(&priv->flags);
 	priv->speed = USB_SPEED_SPEED_FS;
+
+	/* init() prepared the first session. After disable or a failed start,
+	 * the PHY still forces VBUS valid and SESSION alone can leave MUSB
+	 * in B_IDLE. Recreate the internal VBUS edge before resetting the
+	 * idle controller, keeping exclusive PHY ownership throughout.
+	 */
+	if (priv->session_attempted) {
+		LOG_INF("restarting host session: DEVCTL %02x", sys_read8(base + MUSB_DEVCTL));
+		ret = suniv_usb_phy_restore_host(cfg->phy);
+		if (ret != 0) {
+			return ret;
+		}
+		ret = musb_controller_reset(dev);
+		if (ret != 0) {
+			return ret;
+		}
+	}
+	priv->session_attempted = true;
 
 	/* EP0 owns the first 64 bytes of FIFO RAM. */
 	if (musb_fifo_config(base, 0, MUSB_EP0_MPS, true) != 0 ||
@@ -437,36 +490,9 @@ static int musb_uhc_enable(const struct device *dev)
 		return -ENOMEM;
 	}
 
-	/* Host mode: no device soft-connect, HS chirp enabled. */
-	power = sys_read8(base + MUSB_POWER);
-	power &= ~(MUSB_POWER_SOFTCONN | MUSB_POWER_HSMODE |
-		   MUSB_POWER_RESET | MUSB_POWER_RESUME |
-		   MUSB_POWER_SUSPENDM);
-	power |= MUSB_POWER_HSENAB | MUSB_POWER_ISOUPDATE;
-	sys_write8(power, base + MUSB_POWER);
-
-	devctl = sys_read8(base + MUSB_DEVCTL);
-	sys_write8(devctl | MUSB_DEVCTL_SESSION, base + MUSB_DEVCTL);
-
-	LOG_INF("host enable: ISCR %08x DEVCTL %02x POWER %02x",
-		sys_read32(cfg->phy_regs), sys_read8(base + MUSB_DEVCTL),
-		sys_read8(base + MUSB_POWER));
-
-	/*
-	 * Linux treats a cleared BDEVICE bit with SESSION set as host mode;
-	 * the HM status bit is not reliable on this core. Poll BDEVICE.
-	 */
-	deadline = k_uptime_get_32() + 100U;
-	while ((sys_read8(base + MUSB_DEVCTL) & MUSB_DEVCTL_BDEVICE) != 0U) {
-		if ((int32_t)(k_uptime_get_32() - deadline) >= 0) {
-			LOG_ERR("controller did not enter host mode, ISCR %08x DEVCTL %02x",
-				sys_read32(cfg->phy_regs),
-				sys_read8(base + MUSB_DEVCTL));
-			sys_write8(sys_read8(base + MUSB_DEVCTL) & ~MUSB_DEVCTL_SESSION,
-				   base + MUSB_DEVCTL);
-			return -ETIMEDOUT;
-		}
-		k_msleep(1);
+	ret = musb_host_session_start(dev);
+	if (ret != 0) {
+		return ret;
 	}
 
 	/* Preserve a connect latched while waiting for the A-device role. */
@@ -502,6 +528,7 @@ static int musb_uhc_disable(const struct device *dev)
 	const struct musb_uhc_config *cfg = dev->config;
 	struct musb_uhc_priv *priv = uhc_get_private(dev);
 	mem_addr_t base = cfg->base;
+	atomic_val_t flags;
 
 	priv->enabled = false;
 	irq_disable(cfg->irqn);
@@ -510,10 +537,17 @@ static int musb_uhc_disable(const struct device *dev)
 	sys_write16(0, base + MUSB_RXIE);
 	(void)k_work_cancel_delayable(&priv->port_work);
 	(void)k_work_cancel_delayable(&priv->session_work);
-	atomic_clear(&priv->flags);
+	flags = atomic_clear(&priv->flags);
 	musb_abort_all(dev);
 	sys_write8(sys_read8(base + MUSB_DEVCTL) & ~MUSB_DEVCTL_SESSION,
 		   base + MUSB_DEVCTL);
+
+	/* IRQs are masked, so ending SESSION cannot deliver a disconnect.
+	 * Retire the root device and its class bindings on the USB bus thread.
+	 */
+	if (flags & (BIT(MUSB_UHC_CONNECTED) | BIT(MUSB_UHC_REMOVED_PENDING))) {
+		(void)musb_report_removal(dev);
+	}
 
 	return 0;
 }

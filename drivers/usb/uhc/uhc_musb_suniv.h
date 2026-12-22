@@ -126,6 +126,7 @@
 #define MUSB_PORT_RESET_MS		50U
 #define MUSB_CONNECT_DEBOUNCE_MS	100U
 #define MUSB_VBUSERR_RETRY_COUNT	3U
+#define MUSB_SESSION_START_MS		200U
 #define MUSB_SESSION_POLL_MS		1000U
 
 enum musb_uhc_flags {
@@ -169,6 +170,7 @@ struct musb_uhc_priv {
 	enum usb_device_speed speed;
 	atomic_t vbuserr_retry;
 	bool enabled;
+	bool session_attempted;
 	/* Only the worker and UHC operations touch indexed registers, under
 	 * the UHC mutex. The ISR acknowledges common registers and wakes us.
 	 */
