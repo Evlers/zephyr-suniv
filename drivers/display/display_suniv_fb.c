@@ -46,6 +46,17 @@ int suniv_display_clean_rows(const void *addr, size_t stride, size_t width, size
 	if (stride == width) {
 		return suniv_clean(addr, width * rows);
 	}
+	if (rows != 0U && width != 0U && width <= SIZE_MAX / rows) {
+		size_t total = width * rows;
+
+		if (suniv_range_valid(addr, total) && suniv_cache_bulk(total)) {
+			int ret = sys_cache_data_flush_all();
+
+			if (ret != -ENOTSUP) {
+				return ret;
+			}
+		}
+	}
 	for (size_t y = 0; y < rows; y++) {
 		int ret = suniv_clean(base + y * stride, width);
 

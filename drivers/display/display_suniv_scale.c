@@ -8,7 +8,7 @@
 
 #include "display_suniv_fe.h"
 #include "display_suniv_priv.h"
-#include <suniv_video_cache.h>
+#include <suniv_cache.h>
 
 struct suniv_source_plane {
 	uint32_t row_bytes;
@@ -159,7 +159,7 @@ static int suniv_display_prepare_fe_frame_locked(const struct device *dev,
 		const struct suniv_source_plane *plane = &layout->plane[i];
 
 		if (src->stride[i] == plane->row_bytes) {
-			ret = suniv_video_clean(src->data[i], (size_t)plane->row_bytes * plane->rows);
+			ret = suniv_cache_clean(src->data[i], (size_t)plane->row_bytes * plane->rows);
 		} else {
 			ret = suniv_display_clean_rows(src->data[i], src->stride[i],
 						       plane->row_bytes, plane->rows);
@@ -345,7 +345,7 @@ int suniv_display_writeback_scaled(const struct device *dev,
 
 	/* Clean the destination first so dirty CPU lines cannot overwrite
 	 * the write-back result later, then let the frontend write it. */
-	ret = suniv_video_clean(dst, cache_bytes);
+	ret = suniv_cache_clean(dst, cache_bytes);
 	if (ret != 0) {
 		goto out;
 	}
@@ -357,7 +357,7 @@ int suniv_display_writeback_scaled(const struct device *dev,
 	}
 	suniv_fe_stop(cfg->defe);
 	/* A timed-out transfer can still have modified a partial frame. */
-	int sync_ret = suniv_video_acquire(dst, cache_bytes);
+	int sync_ret = suniv_cache_acquire(dst, cache_bytes);
 
 	if (ret == 0) {
 		ret = sync_ret;

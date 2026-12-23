@@ -12,7 +12,7 @@
 #include <zephyr/cache.h>
 #include <zephyr/sys/sys_io.h>
 
-#include <suniv_video_cache.h>
+#include <suniv_cache.h>
 #include "suniv_ve_priv.h"
 #include "suniv_ve_h264_priv.h"
 
@@ -101,7 +101,7 @@ int suniv_ve_h264_init(const struct device *dev, const struct suniv_ve_h264_conf
 	 */
 	memset(workspace, 0, p.info.workspace_bytes);
 	if (IS_ENABLED(CONFIG_DCACHE) &&
-	    suniv_video_clean(workspace, p.info.workspace_bytes)) {
+	    suniv_cache_clean(workspace, p.info.workspace_bytes)) {
 		return -EIO;
 	}
 	ctx->dev = dev;
@@ -348,7 +348,7 @@ static int run_picture(struct suniv_ve_h264 *ctx, const struct suniv_ve_h264_nal
 	/* Leave no external line stores selected for the shared JPEG engine. */
 	sys_write32(0, base + AVC_LINE_MODE);
 	if (IS_ENABLED(CONFIG_DCACHE) &&
-	    suniv_video_acquire(y, p->y_bytes + p->uv_bytes)) {
+	    suniv_cache_acquire(y, p->y_bytes + p->uv_bytes)) {
 		return -EIO;
 	}
 	ret = suniv_avc_commit(ctx, current, slot);

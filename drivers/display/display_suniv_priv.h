@@ -20,6 +20,8 @@
 #include <zephyr/kernel.h>
 #include <zephyr/sys/util.h>
 
+#include <suniv_cache.h>
+
 #if defined(CONFIG_DISPLAY_SUNIV_FE)
 #include "display_suniv_fe.h"
 #endif
@@ -210,7 +212,7 @@ static inline int suniv_clean(const void *addr, size_t bytes)
 	if (!IS_ENABLED(CONFIG_DCACHE)) {
 		return 0;
 	}
-	return sys_cache_data_flush_range((void *)addr, bytes);
+	return suniv_cache_clean(addr, bytes);
 }
 
 #if defined(CONFIG_DISPLAY_SUNIV_INTERNAL_FB) || defined(CONFIG_DISPLAY_SUNIV_FE)

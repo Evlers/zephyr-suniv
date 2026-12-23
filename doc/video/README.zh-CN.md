@@ -22,7 +22,7 @@ M2M 适配层不是另一套解码实现：它内部调用 `suniv_ve_jpeg_decode
 
 ## 视频 DMA 缓存维护
 
-单核 ARM926EJ-S 开启数据缓存时，`CONFIG_SUNIV_VIDEO_BULK_CACHE` 默认使
+单核 ARM926EJ-S 开启数据缓存时，`CONFIG_SUNIV_BULK_CACHE` 默认使
 VE 和 DEFE 在线程中对至少 256 KiB 的连续大块传输执行全数据缓存写回。
 接收 DMA 输出时先写回再失效，保留其他区域的脏数据。小块传输和中断上下文
 仍按地址范围操作。若其他任务对缓存失效带来的延迟敏感，可将该选项设为 `n`。

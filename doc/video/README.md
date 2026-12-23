@@ -25,7 +25,7 @@ hardware, cache maintenance and reset logic with direct callers. When
 
 ## Video DMA cache maintenance
 
-On single-core ARM926EJ-S with data caching enabled, `CONFIG_SUNIV_VIDEO_BULK_CACHE`
+On single-core ARM926EJ-S with data caching enabled, `CONFIG_SUNIV_BULK_CACHE`
 uses whole-cache cleaning for contiguous VE and DEFE transfers of at least
 256 KiB in thread context. After DMA writes, acquisition cleans and invalidates
 the cache so that unrelated dirty data is preserved. Smaller transfers and ISR
