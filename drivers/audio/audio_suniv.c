@@ -417,7 +417,6 @@ static int codec_dma_config_tx(struct suniv_codec_data *data, uint8_t slot)
 	struct dma_config dma_cfg = {0};
 
 	data->tx_ctx.epoch = data->tx_epoch;
-	sys_cache_data_flush_range(data->tx_buf[slot], data->block_size);
 	block.source_address = (uint32_t)(uintptr_t)data->tx_buf[slot];
 	block.dest_address = (uint32_t)(uintptr_t)(cfg->base + AC_DAC_TXDATA);
 	block.block_size = data->block_size;
@@ -916,6 +915,15 @@ static int codec_stream_write(const struct device *dev, uint8_t *buf, size_t siz
 		goto out;
 	}
 	memcpy(data->tx_buf[slot], buf, size);
+	/* Publish only DMA-visible data. Clean the new slot while the other
+	 * one is playing, outside the FIFO refill window after completion.
+	 */
+	if (IS_ENABLED(CONFIG_DCACHE)) {
+		ret = sys_cache_data_flush_range(data->tx_buf[slot], size);
+		if (ret < 0) {
+			goto out;
+		}
+	}
 	data->tx_ready |= 1U << slot;
 	if (!data->tx_running) {
 		data->tx_epoch++;
