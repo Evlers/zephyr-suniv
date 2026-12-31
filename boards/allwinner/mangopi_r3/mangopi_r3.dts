@@ -77,6 +77,49 @@
 	};
 
 	/*
+	 * DVP camera on PE0..PE10, raw PIO mux function 2.  The F1C200s
+	 * manual PE_CFG table calls this "010: CSI_*", and Linux
+	 * pinctrl-suniv-f1c100s.c names the same function "csi".
+	 *   PE0 HSYNC/HREF, PE1 VSYNC, PE2 PCLK,
+	 *   PE3..PE9 D0..D6, PE10 D7.
+	 * This group covers SYNC/PCLK/D0..D6; csi_pins_d7 adds D7 so a
+	 * 7-bit sensor can omit it.
+	 */
+	csi_pins: csi-pins {
+		csi_sync {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PE, 0, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PE, 1, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PE, 2, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PE, 3, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PE, 4, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PE, 5, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PE, 6, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PE, 7, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PE, 8, 2)
+				  ALLWINNER_PINMUX(ALLWINNER_PIO_PE, 9, 2)>;
+			bias-disable;
+		};
+	};
+
+	csi_pins_d7: csi-d7-pins {
+		csi_d7 {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PE, 10, 2)>;
+			bias-disable;
+		};
+	};
+
+	/*
+	 * Sensor master clock: PE11 mux function 2 is CLK_OUT.  On this
+	 * board the module XCLK pin is wired to PE11, not to an oscillator.
+	 */
+	csi_xclk_pin: csi-xclk-pin {
+		csi_xclk {
+			pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PE, 11, 2)>;
+			bias-disable;
+		};
+	};
+
+	/*
 	 * 16-bit RGB565 LCD bus: PD1..PD11 and PD13..PD21, raw PIO mux 2.
 	 *
 	 * The F1C200s User Manual (V1.2) PD_CFG0..PD_CFG3 tables
@@ -230,6 +273,21 @@
 	pinctrl-0 = <&i2c0_pins>;
 	pinctrl-names = "default";
 	clock-frequency = <100000>;
+};
+
+/*
+ * The CSI node stays disabled until a camera sample enables it and adds the
+ * sensor endpoint.  Its DVP pins, D7, the PE11 sensor clock and the on-board
+ * OV5640 module (U8) are board wiring, so the pin groups and the CLK_OUT
+ * reference live here rather than in the SoC dtsi.
+ */
+&csi {
+	clocks = <&cctl CLK_BUS_CSI>, <&cctl CLK_DRAM_CSI>,
+		 <&cctl CLK_CSI>, <&cctl CLK_CLK_OUT>;
+	clock-names = "bus", "dram", "mod", "xclk";
+	xclk-frequency = <24000000>;
+	pinctrl-0 = <&csi_pins &csi_pins_d7 &csi_xclk_pin>;
+	pinctrl-names = "default";
 };
 
 &spi0 {
