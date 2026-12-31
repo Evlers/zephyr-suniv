@@ -55,7 +55,12 @@
 		ccu: ccu@1c20000 {
 			compatible = "allwinner,suniv-ccu";
 			reg = <0x01c20000 0x400>;
-			ccu-bases = <0x01c20000>;
+			/*
+			 * Base 0 is the CCU.  Base 1 is the system controller
+			 * window that holds the undocumented CLK_OUT register
+			 * (0x01c000f0) driving the PE11 CLK_OUT pin.
+			 */
+			ccu-bases = <0x01c20000 0x01c00000>;
 
 			cctl: clock-controller {
 				compatible = "allwinner,suniv-cctl";

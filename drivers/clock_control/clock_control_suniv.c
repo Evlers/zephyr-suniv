@@ -51,6 +51,21 @@
 #define CCU_CSI_CLK_DIV_MASK		GENMASK(3, 0)
 #define CCU_CSI_CLK_DIV_MAX		16U
 
+/*
+ * Sensor clock output (PE11 CLK_OUT) in the system controller window
+ * (second ccu-bases entry).  The F1C200s manual does not document the
+ * register; the layout matches the A20 out_clk block: gate bit 31, mux
+ * [25:24], P divider [21:20], M divider [12:8].
+ */
+#define CCU_CLK_OUT_REG		0x0f0U
+#define CCU_CLK_OUT_GATE	BIT(31)
+#define CCU_CLK_OUT_MUX_MASK	GENMASK(25, 24)
+#define CCU_CLK_OUT_MUX_LOSC	0U
+#define CCU_CLK_OUT_MUX_OSC32K	1U
+#define CCU_CLK_OUT_MUX_HOSC	2U
+#define CCU_CLK_OUT_P_MASK	GENMASK(21, 20)
+#define CCU_CLK_OUT_M_MASK	GENMASK(12, 8)
+
 #define CCU_SDMMC_CLK_GATE		BIT(31)
 #define CCU_SDMMC_CLK_SRC_MASK		GENMASK(25, 24)
 #define CCU_SDMMC_CLK_SRC_HOSC		0U
@@ -237,6 +252,63 @@ static int ccu_cctl_set_csi_clk(uint32_t base, uint32_t rate)
 		 FIELD_PREP(CCU_CSI_CLK_DIV_MASK, div - 1U) |
 		 CCU_CSI_CLK_GATE;
 	sys_write32(value, base + CCU_CSI_CLK_REG);
+
+	return 0;
+}
+
+static uint32_t ccu_cctl_clk_out_parent(uint32_t mux)
+{
+	switch (mux) {
+	case CCU_CLK_OUT_MUX_HOSC:
+		return ALLWINNER_CCU_HOSC_RATE;
+	case CCU_CLK_OUT_MUX_OSC32K:
+	default:
+		/* LOSC is the internal 32 kHz oscillator as well. */
+		return ALLWINNER_CCU_CLK32K_RATE;
+	}
+}
+
+static uint32_t ccu_cctl_clk_out_rate(uint32_t base)
+{
+	uint32_t value = sys_read32(base + CCU_CLK_OUT_REG);
+	uint32_t parent = ccu_cctl_clk_out_parent(
+		FIELD_GET(CCU_CLK_OUT_MUX_MASK, value));
+	uint32_t div_m = FIELD_GET(CCU_CLK_OUT_M_MASK, value) + 1U;
+	uint32_t div_p = FIELD_GET(CCU_CLK_OUT_P_MASK, value);
+
+	return (parent >> div_p) / div_m;
+}
+
+static int ccu_cctl_set_clk_out(uint32_t base, uint32_t rate)
+{
+	uint32_t div, div_p, div_m;
+
+	if (rate == 0U || rate > ALLWINNER_CCU_HOSC_RATE) {
+		return -EINVAL;
+	}
+
+	/* The sensor clock only needs OSC24M divided down. */
+	div = DIV_ROUND_UP(ALLWINNER_CCU_HOSC_RATE, rate);
+	if (div < 32U) {
+		div_p = 0U;
+	} else if (div / 2U < 32U) {
+		div_p = 1U;
+	} else if (div / 4U < 32U) {
+		div_p = 2U;
+	} else {
+		div_p = 3U;
+	}
+	div_m = DIV_ROUND_UP(div, 1U << div_p);
+	if (div_m > 32U) {
+		return -EINVAL;
+	}
+
+	sys_clear_bit(base + CCU_CLK_OUT_REG, 31);
+	sys_write32(CCU_CLK_OUT_GATE |
+		    FIELD_PREP(CCU_CLK_OUT_MUX_MASK, CCU_CLK_OUT_MUX_HOSC) |
+		    FIELD_PREP(CCU_CLK_OUT_P_MASK, div_p) |
+		    FIELD_PREP(CCU_CLK_OUT_M_MASK, div_m - 1U),
+		    base + CCU_CLK_OUT_REG);
 
 	return 0;
 }
@@ -476,6 +548,10 @@ static int ccu_cctl_get_rate(const struct device *dev,
 		*rate = ccu_cctl_csi_rate(config->bases[base_idx]);
 		return 0;
 	}
+	if (reg == CCU_CLK_OUT_REG) {
+		*rate = ccu_cctl_clk_out_rate(config->bases[base_idx]);
+		return 0;
+	}
 	if (reg == CCU_CODEC_CLK_REG) {
 		*rate = ccu_cctl_pll_audio_rate(config->bases[base_idx]);
 		return 0;
@@ -524,6 +600,14 @@ static int ccu_cctl_set_rate(const struct device *dev,
 
 		K_SPINLOCK(&data->lock) {
 			ret = ccu_cctl_set_csi_clk(config->bases[base_idx], hz);
+		}
+		return ret;
+	}
+	if (reg == CCU_CLK_OUT_REG) {
+		int ret;
+
+		K_SPINLOCK(&data->lock) {
+			ret = ccu_cctl_set_clk_out(config->bases[base_idx], hz);
 		}
 		return ret;
 	}

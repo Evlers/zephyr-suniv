@@ -19,4 +19,6 @@ properties:
     type: array
     description: |
       CCU base addresses, indexed by the base index field of the clock
-      and reset ids. The first entry is the main CCU.
+      and reset ids. The first entry is the main CCU; on suniv the second
+      entry is the system controller window holding the CLK_OUT register
+      (0x01c000f0) used for the sensor master clock.

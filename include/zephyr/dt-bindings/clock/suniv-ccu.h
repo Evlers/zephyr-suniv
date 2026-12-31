@@ -48,6 +48,16 @@
 /* DRAM gate for CSI (0x100 bit 1, parent PLL_DDR). */
 #define CLK_DRAM_CSI		ALLWINNER_CCU_ID(ALLWINNER_CCU_MAIN, 0x100, 1)
 
+/*
+ * Sensor clock output (PE11 CLK_OUT).  The register is in the system
+ * controller window (second entry in ccu-bases): gate bit 31, mux [25:24]
+ * (0 = LOSC, 1 = OSC32K, 2 = OSC24M), P divider [21:20], M divider [12:8],
+ * rate = parent >> P / (M + 1).  The F1C200s manual does not document it;
+ * the bit layout is the one of the A20 CLK_OUT register at 0x01c000f0.
+ */
+#define SUNIV_CCU_BASE_SYSCTRL	1U
+#define CLK_CLK_OUT		ALLWINNER_CCU_ID(SUNIV_CCU_BASE_SYSCTRL, 0x0f0, 31)
+
 /* AHB bus gates (0x060) */
 #define CLK_BUS_DMA		ALLWINNER_CCU_ID(ALLWINNER_CCU_MAIN, 0x060, 6)
 #define CLK_BUS_MMC0		ALLWINNER_CCU_ID(ALLWINNER_CCU_MAIN, 0x060, 8)
