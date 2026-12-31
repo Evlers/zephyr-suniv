@@ -1,0 +1,136 @@
+# Copyright (c) 2026 Evlers
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Allwinner suniv (F1C100s / F1C200s) CIR receiver.
+
+  The controller samples the demodulated IR input at ir_clk / 64 and stores
+  run-length coded pulse/space durations in a 64-byte RX FIFO (manual 7.6).
+  The driver decodes NEC, extended NEC and NEC32 frames (including repeat
+  frames) and reports scancodes and optional key events through the Zephyr
+  input subsystem.
+
+compatible: "allwinner,suniv-cir"
+
+include: [base.yaml, pinctrl-device.yaml]
+
+properties:
+  reg:
+    required: true
+
+  interrupts:
+    type: array
+    required: true
+
+  clocks:
+    type: phandle-array
+    required: true
+    description: |
+      Bus clock gate and module clock referenced by clock-names "bus" and
+      "mod". The module clock is programmed from clock-frequency; the
+      controller samples the IR input at module_clock / 64.
+
+  clock-names:
+    type: string-array
+    required: true
+    description: |
+      Must be "bus" and "mod".
+
+  resets:
+    type: phandle-array
+    required: true
+
+  pinctrl-0:
+    required: true
+
+  pinctrl-names:
+    required: true
+
+  clock-frequency:
+    type: int
+    default: 8000000
+    description: |
+      Requested CIR module (ir_clk) frequency in Hz. The sample clock is
+      ir_clk / 64: the 8 MHz default gives an 8 us sample period and a
+      1.024 ms granularity for the idle timeout. The clock driver rounds
+      the request to the nearest divider of OSC24M; the driver reads back
+      the actual rate to convert FIFO run lengths to microseconds.
+
+  allwinner,rx-active-high:
+    type: boolean
+    description: |
+      Set when the receiver output is active high during an IR burst (for
+      example an inverting front end). Standard demodulating receivers such
+      as VS1838B or TSOP are active low, which is the default and enables
+      the hardware pulse polarity inversion (RPPI).
+
+  allwinner,noise-threshold:
+    type: int
+    default: 1
+    min: 0
+    max: 61
+    description: |
+      Hardware noise filter (NTHR) in sample clocks, 0..61. Pulses whose
+      duration is less than or equal to this value are discarded. The
+      default 1 rejects single-sample (8 us at 8 MHz) glitches.
+
+  allwinner,idle-timeout-us:
+    type: int
+    default: 12000
+    description: |
+      Idle duration that terminates a packet (ITHR). The hardware timeout
+      is (ITHR + 1) * 128 sample clocks, in 1.024 ms steps at 8 MHz, from
+      1.024 ms to 262.144 ms. It must exceed the longest space inside a
+      frame (4.5 ms for NEC) and should be shorter than the gap before a
+      NEC repeat frame (about 40 ms) so repeat frames are separate packets.
+      The default 12 ms gives ITHR=11 (12.288 ms): more than twice the NEC
+      maximum intra-frame space while keeping the end-of-frame report
+      latency small.
+
+  allwinner,key-release-ms:
+    type: int
+    default: 160
+    min: 50
+    max: 5000
+    description: |
+      Time after the last decoded frame or repeat frame before the driver
+      reports a key release. Keep it longer than the remote repeat period
+      (about 108 ms for NEC) so a held key stays pressed.
+
+  keymap:
+    type: array
+    description: |
+      Optional scancode-to-key map, two cells per entry:
+      <scancode INPUT_KEY_xxx ...>.
+
+      Scancode encoding follows Linux rc-core: (address << 8) | command
+      for NEC, (address << 16) | (not_address << 8) | command for extended
+      NEC, and (not_address << 24) | (address << 16) | (not_command << 8) |
+      command for NEC32. Key codes are Zephyr input-event-codes
+      (INPUT_KEY_*). Scancodes without a mapping are still reported as
+      INPUT_EV_MSC / INPUT_MSC_SCAN.
+
+examples:
+  - |
+    #include <zephyr/dt-bindings/pinctrl/allwinner-pinctrl.h>
+    #include <zephyr/dt-bindings/input/input-event-codes.h>
+
+    &pio {
+        cir_pins: cir-pins {
+            cir_rx {
+                pinmux = <ALLWINNER_PINMUX(ALLWINNER_PIO_PE, 11, 4)>;
+                bias-pull-up;
+            };
+        };
+    };
+
+    &cir {
+        status = "okay";
+        pinctrl-0 = <&cir_pins>;
+        pinctrl-names = "default";
+        allwinner,idle-timeout-us = <12000>;
+        keymap = <
+            0x00ff45 INPUT_KEY_POWER
+            0x00ff46 INPUT_KEY_MUTE
+        >;
+    };

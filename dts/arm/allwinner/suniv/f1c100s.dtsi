@@ -346,6 +346,24 @@
 			status = "disabled";
 		};
 
+		/*
+		 * CIR receiver at 0x01C22C00, INTC source 6.  The controller
+		 * samples the demodulated IR input into a 64-byte run-length
+		 * FIFO; the driver decodes NEC/NECX/NEC32 and reports through
+		 * the Zephyr input subsystem.  Board overlays select the
+		 * IR_RX pinmux: PA3/PB3 function 3, PE11/PF0 function 4.
+		 */
+		cir: cir@1c22c00 {
+			compatible = "allwinner,suniv-cir";
+			reg = <0x01c22c00 0x400>;
+			interrupts = <6 0>;
+			interrupt-parent = <&intc>;
+			clocks = <&cctl CLK_BUS_IR>, <&cctl CLK_IR>;
+			clock-names = "bus", "mod";
+			resets = <&rctl RST_BUS_IR>;
+			status = "disabled";
+		};
+
 		pwm0: pwm@1c21000 {
 			compatible = "allwinner,suniv-pwm";
 			reg = <0x01c21000 0x100>;

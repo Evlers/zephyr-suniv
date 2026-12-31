@@ -83,6 +83,64 @@ config I2C_SUNIV_TIMEOUT_MS
 
 endif # I2C_SUNIV
 
+menuconfig CIR_SUNIV
+	bool "Allwinner suniv CIR receiver"
+	default y
+	depends on INPUT
+	depends on DT_HAS_ALLWINNER_SUNIV_CIR_ENABLED
+	depends on CLOCK_CONTROL
+	select PINCTRL
+	select RESET
+	help
+	  Consumer infrared receiver driver for the suniv CIR block at
+	  0x01C22C00. The controller captures demodulated pulse/space run
+	  lengths into its 64-byte RX FIFO; the driver decodes NEC, extended
+	  NEC and NEC32 frames (including repeat frames) and reports scancodes
+	  and optional key events through the Zephyr input subsystem. The
+	  module clock, pinmux and reset line come from devicetree.
+
+if CIR_SUNIV
+
+config CIR_SUNIV_INIT_PRIORITY
+	int "Allwinner suniv CIR init priority"
+	default 90
+	help
+	  Runs after the clock, reset and pinctrl drivers and uses the input
+	  init priority range.
+
+config CIR_SUNIV_QUEUE_DEPTH
+	int "CIR software queue depth"
+	default 256
+	range 64 1024
+	help
+	  Number of raw FIFO byte or packet-marker entries buffered between
+	  the controller ISR and the decoder work item. One NEC frame needs
+	  roughly 120 entries including the trailing idle space; 256 entries
+	  hold two frames. Entries are 4 bytes each.
+
+config CIR_SUNIV_STATS
+	bool "Collect CIR driver statistics"
+	default y
+	help
+	  Keep atomic counters for received FIFO bytes, packets, decoded
+	  frames, repeat frames, decode errors, FIFO overflows and dropped
+	  queue entries. Read them with suniv_cir_get_stats().
+
+config CIR_SUNIV_TRACE
+	bool "Trace raw CIR pulse/space events"
+	default n
+	depends on LOG
+	help
+	  Log every merged pulse/space event and decoded frame from the
+	  system work queue. Useful during bring-up with an unknown remote;
+	  keep disabled in production images.
+
+module = CIR_SUNIV
+module-str = cir suniv
+source "subsys/logging/Kconfig.template.log_config"
+
+endif # CIR_SUNIV
+
 config ADC_SUNIV_LRADC
 	bool "Allwinner suniv LRADC"
 	default y

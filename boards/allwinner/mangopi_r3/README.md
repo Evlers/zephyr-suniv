@@ -18,6 +18,10 @@
 - The [board devicetree](mangopi_r3.dts) assigns CSI pins and clocks. Enable
   CSI and connect the sensor endpoints in an application overlay. Use RGB565
   for the panel because RGB888 shares PE0–PE5 with DVP.
+- PE11 is shared between the CSI sensor XCLK (CLK_OUT, function 2) and the
+  CIR receiver input (IR_RX, function 4). Use one at a time; the CIR example
+  keeps CSI disabled. PA3 is the UART1 console TX, so an external IR
+  receiver must use PE11 or another unused IR_RX pin.
 - SDC0: 4-bit, PF2 (CLK) / PF3 (CMD) / PF1 (D0) / PF0 (D1) / PF5 (D2) /
   PF4 (D3), function 2, no card detect
 - Flash layout: bootloader `0x000000`-`0x00ffff`, application image

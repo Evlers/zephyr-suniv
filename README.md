@@ -16,27 +16,27 @@ manifest, environment setup and the complete build and flashing workflow.
 
 ```text
 zephyr-suniv/
-├── zephyr/module.yml          # Zephyr module roots (board/soc/dts)
-├── boards/allwinner/          # board definitions
-├── doc/video/                 # CSI capture and VE decoding guides
-├── soc/allwinner/suniv/       # SoC common code and Kconfig
-│   ├── soc.yml                # SoC metadata
-│   ├── Kconfig.soc            # SoC feature symbols
-│   ├── Kconfig.defconfig      # SoC defaults
-│   ├── soc.c                  # early SoC initialization
-│   ├── soc.h                  # SoC interface
-│   └── pinctrl_soc.h          # pinctrl definitions
-├── drivers/                   # peripheral drivers by class
+├── zephyr/module.yml            # Zephyr module roots (board/soc/dts)
+├── boards/allwinner/            # board definitions
+├── doc/video/                   # CSI capture and VE decoding guides
+├── soc/allwinner/suniv/         # SoC common code and Kconfig
+│   ├── soc.yml                  # SoC metadata
+│   ├── Kconfig.soc              # SoC feature symbols
+│   ├── Kconfig.defconfig        # SoC defaults
+│   ├── soc.c                    # early SoC initialization
+│   ├── soc.h                    # SoC interface
+│   └── pinctrl_soc.h            # pinctrl definitions
+├── drivers/                     # peripheral drivers by class
 ├── dts/
 │   ├── arm/allwinner/suniv/
-│   │   ├── f1c100s.dtsi       # common F1C100s/F1C200s SoC
-│   │   └── f1c200s.dtsi       # F1C200s 64 MiB DRAM override
-│   └── bindings/              # devicetree bindings
-├── include/zephyr/dt-bindings/ # public DT macros
+│   │   ├── f1c100s.dtsi         # common F1C100s/F1C200s SoC
+│   │   └── f1c200s.dtsi         # F1C200s 64 MiB DRAM override
+│   └── bindings/                # devicetree bindings
+├── include/zephyr/dt-bindings/  # public DT macros
 └── patches/
-    ├── apply.py               # shared runner for every series
-    ├── series                 # series order used by apply.py
-    └── arm9/                  # ARM9 patch series for Zephyr v4.5
+    ├── apply.py                 # shared runner for every series
+    ├── series                   # series order used by apply.py
+    └── arm9/                    # ARM9 patch series for Zephyr v4.5
 ```
 
 ## Support
@@ -70,10 +70,11 @@ yet.
 | SPI DMA | verified | RX/TX/full-duplex |
 | SD/MMC | verified | SDC0 4-bit |
 | I2C | verified | TWI0, IRQ + async |
+| CIR receiver | verified | 64-byte RLC FIFO, NEC/NECX/NEC32 + repeat frames, input subsystem |
 | PWM | verified | |
 | LRADC | verified | 6-bit ADC |
 | RGB display | verified | DEBE/TCON0, DEFE scale/CSC and writeback |
-| [CSI camera capture](doc/video/README.md#csi) | verified | 8-bit DVP, single-frame RGB565 and YUYV capture, sensor clock output |
+| CSI camera capture | verified | 8-bit DVP, single-frame RGB565 and YUYV capture, sensor clock output |
 | Audio codec | verified | internal DAC/ADC |
 | Video engine (VE) | verified | bring-up: PLL_VE 312 MHz, bus/mod/DRAM gates, reset, SRAM C1, IRQ 34, `VE_VERSION 0x1663`; baseline JPEG decode (4:2:0/4:2:2/4:4:4 to MB32 tiled NV12/NV16) |
 | VE MJPEG streaming | verified | frame boundary scanner, default Huffman tables, corrupt/truncated resync, double-buffered continuous playback example; built-in streams and FAT/SD/USB file playback verified on hardware |
@@ -97,7 +98,6 @@ These SoC blocks do not have a driver in this repository yet.
 | Display extras | i8080, CVBS output (TVE), de-interlacing |
 | Analogue video input | CVBS decoding (TVD) |
 | Audio extras | I2S/PCM, OWA/S/PDIF |
-| Input | CIR receiver |
 | Other | smart card (RSBTM) |
 
 ## Module
