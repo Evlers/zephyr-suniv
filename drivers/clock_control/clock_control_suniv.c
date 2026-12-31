@@ -32,6 +32,7 @@
 #define CCU_DEFE_CLK_REG    0x10cU
 #define CCU_TCON_CLK_REG    0x118U
 #define CCU_CSI_CLK_REG     0x134U
+#define CCU_IR_CLK_REG      0x0b8U
 #define CCU_CODEC_CLK_REG   0x140U
 #define CCU_CPU_CLK_SRC_REG 0x050U
 #define CCU_AHB_APB_CFG_REG 0x054U
@@ -252,6 +253,59 @@ static int ccu_cctl_set_csi_clk(uint32_t base, uint32_t rate)
 		 FIELD_PREP(CCU_CSI_CLK_DIV_MASK, div - 1U) |
 		 CCU_CSI_CLK_GATE;
 	sys_write32(value, base + CCU_CSI_CLK_REG);
+
+	return 0;
+}
+
+static uint32_t ccu_cctl_ir_rate(uint32_t base)
+{
+	uint32_t value = sys_read32(base + CCU_IR_CLK_REG);
+	uint32_t src = FIELD_GET(GENMASK(25, 24), value);
+	uint32_t n = FIELD_GET(GENMASK(17, 16), value);
+	uint32_t m = FIELD_GET(GENMASK(3, 0), value) + 1U;
+	uint32_t parent = (src == 1U) ? ALLWINNER_CCU_HOSC_RATE :
+					ALLWINNER_CCU_CLK32K_RATE;
+
+	return parent / (m << n);
+}
+
+static int ccu_cctl_set_ir_clk(uint32_t base, uint32_t rate)
+{
+	uint32_t best_n = 0U;
+	uint32_t best_m = 0U;
+	uint64_t best_err = UINT64_MAX;
+	uint32_t value;
+
+	if (rate == 0U || rate > ALLWINNER_CCU_HOSC_RATE) {
+		return -EINVAL;
+	}
+
+	/*
+	 * The CIR clock parent is LOSC (32.768 kHz) or OSC24M.  Always use
+	 * OSC24M and pick the N pre-divider (2^N) and M divider (M + 1)
+	 * pair closest to the requested rate.
+	 */
+	for (uint32_t n = 0U; n <= 3U; n++) {
+		for (uint32_t m = 0U; m <= 15U; m++) {
+			uint64_t out = ALLWINNER_CCU_HOSC_RATE /
+				       ((uint64_t)(m + 1U) << n);
+			uint64_t err = out > rate ? out - rate : rate - out;
+
+			if (err < best_err) {
+				best_err = err;
+				best_n = n;
+				best_m = m;
+			}
+		}
+	}
+
+	/* Gate the clock while changing the parent and dividers. */
+	value = sys_read32(base + CCU_IR_CLK_REG) & ~BIT(31);
+	sys_write32(value, base + CCU_IR_CLK_REG);
+	sys_write32(BIT(31) | FIELD_PREP(GENMASK(25, 24), 1U) |
+		    FIELD_PREP(GENMASK(17, 16), best_n) |
+		    FIELD_PREP(GENMASK(3, 0), best_m),
+		    base + CCU_IR_CLK_REG);
 
 	return 0;
 }
@@ -548,6 +602,10 @@ static int ccu_cctl_get_rate(const struct device *dev,
 		*rate = ccu_cctl_csi_rate(config->bases[base_idx]);
 		return 0;
 	}
+	if (reg == CCU_IR_CLK_REG) {
+		*rate = ccu_cctl_ir_rate(config->bases[base_idx]);
+		return 0;
+	}
 	if (reg == CCU_CLK_OUT_REG) {
 		*rate = ccu_cctl_clk_out_rate(config->bases[base_idx]);
 		return 0;
@@ -600,6 +658,14 @@ static int ccu_cctl_set_rate(const struct device *dev,
 
 		K_SPINLOCK(&data->lock) {
 			ret = ccu_cctl_set_csi_clk(config->bases[base_idx], hz);
+		}
+		return ret;
+	}
+	if (reg == CCU_IR_CLK_REG) {
+		int ret;
+
+		K_SPINLOCK(&data->lock) {
+			ret = ccu_cctl_set_ir_clk(config->bases[base_idx], hz);
 		}
 		return ret;
 	}

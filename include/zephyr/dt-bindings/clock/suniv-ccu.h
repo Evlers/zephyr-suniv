@@ -49,6 +49,14 @@
 #define CLK_DRAM_CSI		ALLWINNER_CCU_ID(ALLWINNER_CCU_MAIN, 0x100, 1)
 
 /*
+ * CIR module clock (0x0b8, manual 3.2.5.16): source mux [25:24]
+ * (0 = LOSC, 1 = OSC24M), N pre-divider [17:16] (2^N), M divider [3:0]
+ * (M + 1), gate bit 31.  The clock driver treats this id as a gate whose
+ * rate is programmed through clock_control_set_rate().
+ */
+#define CLK_IR			ALLWINNER_CCU_ID(ALLWINNER_CCU_MAIN, 0x0b8, 31)
+
+/*
  * Sensor clock output (PE11 CLK_OUT).  The register is in the system
  * controller window (second entry in ccu-bases): gate bit 31, mux [25:24]
  * (0 = LOSC, 1 = OSC32K, 2 = OSC24M), P divider [21:20], M divider [12:8],
