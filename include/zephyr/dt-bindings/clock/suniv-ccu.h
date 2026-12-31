@@ -37,6 +37,17 @@
 #define CLK_TCON		ALLWINNER_CCU_ID(ALLWINNER_CCU_MAIN, 0x118, ALLWINNER_CCU_BIT_RATE)
 #define CLK_CODEC		ALLWINNER_CCU_ID(ALLWINNER_CCU_MAIN, 0x140, 31)
 
+/*
+ * CSI module clock (0x134): mux [10:8] (0 = PLL_VIDEO, 5 = OSC24M),
+ * divider [3:0] and gate bit 15.  The clock driver treats this id as a
+ * gate whose rate is programmed through clock_control_set_rate().
+ * 0x120 is the TVE clock register and must not be used for CSI.
+ */
+#define CLK_CSI			ALLWINNER_CCU_ID(ALLWINNER_CCU_MAIN, 0x134, 15)
+
+/* DRAM gate for CSI (0x100 bit 1, parent PLL_DDR). */
+#define CLK_DRAM_CSI		ALLWINNER_CCU_ID(ALLWINNER_CCU_MAIN, 0x100, 1)
+
 /* AHB bus gates (0x060) */
 #define CLK_BUS_DMA		ALLWINNER_CCU_ID(ALLWINNER_CCU_MAIN, 0x060, 6)
 #define CLK_BUS_MMC0		ALLWINNER_CCU_ID(ALLWINNER_CCU_MAIN, 0x060, 8)

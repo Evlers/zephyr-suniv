@@ -31,11 +31,25 @@
 #define CCU_DEBE_CLK_REG    0x104U
 #define CCU_DEFE_CLK_REG    0x10cU
 #define CCU_TCON_CLK_REG    0x118U
+#define CCU_CSI_CLK_REG     0x134U
 #define CCU_CODEC_CLK_REG   0x140U
 #define CCU_CPU_CLK_SRC_REG 0x050U
 #define CCU_AHB_APB_CFG_REG 0x054U
 #define CCU_SDMMC0_CLK_REG  0x088U
 #define CCU_SDMMC1_CLK_REG  0x08cU
+
+/*
+ * CSI module clock at 0x134: parent table { PLL_VIDEO = 0, OSC24M = 5 },
+ * divider [3:0], gate bit 15.  Upstream Linux used 0x120 here, but that is
+ * the TVE clock register (tve-clk1 gate bit 15); the BSP patches the CSI
+ * clock to 0x134.
+ */
+#define CCU_CSI_CLK_GATE		BIT(15)
+#define CCU_CSI_CLK_MUX_MASK		GENMASK(10, 8)
+#define CCU_CSI_CLK_MUX_PLL_VIDEO	0U
+#define CCU_CSI_CLK_MUX_HOSC		5U
+#define CCU_CSI_CLK_DIV_MASK		GENMASK(3, 0)
+#define CCU_CSI_CLK_DIV_MAX		16U
 
 #define CCU_SDMMC_CLK_GATE		BIT(31)
 #define CCU_SDMMC_CLK_SRC_MASK		GENMASK(25, 24)
@@ -171,6 +185,60 @@ static int ccu_cctl_set_pll(uint32_t base, uint32_t reg_off, uint32_t rate,
 		k_busy_wait(10);
 	}
 	return -ETIMEDOUT;
+}
+
+static uint32_t ccu_cctl_csi_rate(uint32_t base)
+{
+	uint32_t value = sys_read32(base + CCU_CSI_CLK_REG);
+	uint32_t mux = FIELD_GET(CCU_CSI_CLK_MUX_MASK, value);
+	uint32_t div = FIELD_GET(CCU_CSI_CLK_DIV_MASK, value) + 1U;
+	uint32_t parent = (mux == CCU_CSI_CLK_MUX_HOSC) ?
+			  ALLWINNER_CCU_HOSC_RATE :
+			  ccu_cctl_pll_video_rate(base);
+
+	return parent / div;
+}
+
+static int ccu_cctl_set_csi_clk(uint32_t base, uint32_t rate)
+{
+	uint32_t pll, src, mux, div, value;
+
+	if (rate == 0U) {
+		return -EINVAL;
+	}
+
+	/*
+	 * Prefer OSC24M when it divides exactly: it is always running and
+	 * changing PLL_VIDEO would also disturb the display clock.
+	 */
+	pll = ccu_cctl_pll_video_rate(base);
+	if (rate <= ALLWINNER_CCU_HOSC_RATE &&
+	    (ALLWINNER_CCU_HOSC_RATE % rate) == 0U) {
+		src = ALLWINNER_CCU_HOSC_RATE;
+		mux = CCU_CSI_CLK_MUX_HOSC;
+	} else {
+		/* Do not select PLL_VIDEO while it is powered down. */
+		if (pll == 0U ||
+		    (sys_read32(base + CCU_PLL_VIDEO_REG) & BIT(31)) == 0U) {
+			return -EINVAL;
+		}
+		src = pll;
+		mux = CCU_CSI_CLK_MUX_PLL_VIDEO;
+	}
+
+	div = DIV_ROUND_CLOSEST(src, rate);
+	div = CLAMP(div, 1U, CCU_CSI_CLK_DIV_MAX);
+
+	value = sys_read32(base + CCU_CSI_CLK_REG) & ~CCU_CSI_CLK_GATE;
+	sys_write32(value, base + CCU_CSI_CLK_REG);
+
+	value &= ~(CCU_CSI_CLK_MUX_MASK | CCU_CSI_CLK_DIV_MASK);
+	value |= FIELD_PREP(CCU_CSI_CLK_MUX_MASK, mux) |
+		 FIELD_PREP(CCU_CSI_CLK_DIV_MASK, div - 1U) |
+		 CCU_CSI_CLK_GATE;
+	sys_write32(value, base + CCU_CSI_CLK_REG);
+
+	return 0;
 }
 
 static int ccu_cctl_set_display_clk(uint32_t base, uint32_t reg_off,
@@ -404,6 +472,10 @@ static int ccu_cctl_get_rate(const struct device *dev,
 		*rate = ccu_cctl_pll_video_rate(config->bases[base_idx]);
 		return 0;
 	}
+	if (reg == CCU_CSI_CLK_REG) {
+		*rate = ccu_cctl_csi_rate(config->bases[base_idx]);
+		return 0;
+	}
 	if (reg == CCU_CODEC_CLK_REG) {
 		*rate = ccu_cctl_pll_audio_rate(config->bases[base_idx]);
 		return 0;
@@ -446,6 +518,14 @@ static int ccu_cctl_set_rate(const struct device *dev,
 			sys_write32(value, base + reg);
 		}
 		return 0;
+	}
+	if (reg == CCU_CSI_CLK_REG) {
+		int ret;
+
+		K_SPINLOCK(&data->lock) {
+			ret = ccu_cctl_set_csi_clk(config->bases[base_idx], hz);
+		}
+		return ret;
 	}
 	if (!ccu_cctl_is_sdmmc(reg)) {
 		return -ENOTSUP;
