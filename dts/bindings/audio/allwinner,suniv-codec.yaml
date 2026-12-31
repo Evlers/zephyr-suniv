@@ -40,9 +40,11 @@ properties:
     type: phandle-array
 
   amp-on-delay-ms:
+    description: Settling time after enabling the amplifier before playback.
     type: int
     default: 10
 
   amp-off-delay-ms:
+    description: Settling time after disabling the amplifier before powering down headphones.
     type: int
     default: 20

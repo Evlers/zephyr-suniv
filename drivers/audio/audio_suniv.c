@@ -60,6 +60,8 @@ LOG_MODULE_REGISTER(audio_suniv, CONFIG_AUDIO_CODEC_LOG_LEVEL);
 #define DAC_DRQ_EN		BIT(4)
 #define DAC_FIFO_FLUSH		BIT(0)
 
+#define DAC_FIFOS_FREE_MASK	GENMASK(22, 8)
+#define DAC_FIFO_WORDS		128U
 #define DAC_FIFOS_TXE_INT	BIT(3)
 #define DAC_FIFOS_TXU_INT	BIT(2)
 #define DAC_FIFOS_TXO_INT	BIT(1)
@@ -100,8 +102,8 @@ LOG_MODULE_REGISTER(audio_suniv, CONFIG_AUDIO_CODEC_LOG_LEVEL);
 #define ADC_MIX_MIC_BOOST_SHIFT	0U
 #define ADC_MIX_MIC_BOOST_MASK	GENMASK(2, 0)
 
-#define CODEC_AMP_DEFAULT_ON_MS		10U
-#define CODEC_AMP_DEFAULT_OFF_MS	20U
+/* Rapid PH_POWER cycling can reset the system even with PA and DMA off. */
+#define CODEC_HP_MIN_OFF_MS		20U
 #define CODEC_BLOCK_MIN			256U
 #define CODEC_BLOCK_MAX			CONFIG_CODEC_SUNIV_MAX_BLOCK
 
@@ -131,10 +133,11 @@ struct suniv_dma_ctx {
 };
 
 struct suniv_codec_data {
+	k_timepoint_t hp_ready;
+	struct k_mutex tx_lock;
 	struct k_mutex lock;
 	struct k_work tx_work;
 	struct k_work rx_work;
-	struct k_work_delayable amp_work;
 	struct suniv_dma_ctx tx_ctx;
 	struct suniv_dma_ctx rx_ctx;
 	const struct device *dev;
@@ -157,9 +160,12 @@ struct suniv_codec_data {
 	bool rx_overrun_latched;
 	bool tx_configured;
 	bool rx_configured;
-	bool amp_enabled;
-	bool amp_target;
 	bool started_output;
+	bool tx_tail;
+	bool tx_stop_pending;
+	bool rx_stop_pending;
+	int amp_error;
+	uint32_t tx_irq_fifos;
 	int tx_status;
 	int rx_status;
 	uint32_t tx_epoch;
@@ -211,29 +217,33 @@ static void codec_clear_rx_status(const struct device *dev)
 	codec_reg_write(dev, AC_ADC_FIFOS, ADC_FIFOS_RXA_INT | ADC_FIFOS_RXO_INT);
 }
 
-/*
- * FIFO faults are sticky and may recur at the sample rate while a DMA
- * block is being rearmed. Collect them under the codec lock on DMA service
- * and before stopping DMA, without generating a separate interrupt per fault.
+/* TXU is sticky. An empty queue at the last completion is ambiguous until
+ * the next write (gap) or stop (normal drain). Preserve the latch across RX
+ * service and distinguish faults already present at the DMA interrupt.
  */
-static void codec_collect_fifo_errors(const struct device *dev)
+static void codec_collect_tx_errors(const struct device *dev, uint32_t status)
 {
 	struct suniv_codec_data *data = dev->data;
-	uint32_t dac = codec_read(dev, AC_DAC_FIFOS);
+	uint32_t flags = status & (DAC_FIFOS_TXU_INT | DAC_FIFOS_TXO_INT);
+
+	if (flags) {
+		codec_reg_write(dev, AC_DAC_FIFOS, flags);
+	}
+	if (flags & DAC_FIFOS_TXU_INT) {
+		data->tx_underruns++;
+		data->tx_errors++;
+	}
+	if (flags & DAC_FIFOS_TXO_INT) {
+		data->tx_overruns++;
+		data->tx_errors++;
+	}
+}
+
+static void codec_collect_rx_errors(const struct device *dev)
+{
+	struct suniv_codec_data *data = dev->data;
 	uint32_t adc = codec_read(dev, AC_ADC_FIFOS);
 
-	if ((dac & (DAC_FIFOS_TXU_INT | DAC_FIFOS_TXO_INT)) != 0U) {
-		codec_reg_write(dev, AC_DAC_FIFOS,
-			    dac & (DAC_FIFOS_TXU_INT | DAC_FIFOS_TXO_INT));
-		if ((dac & DAC_FIFOS_TXU_INT) != 0U) {
-			data->tx_underruns++;
-			data->tx_errors++;
-		}
-		if ((dac & DAC_FIFOS_TXO_INT) != 0U) {
-			data->tx_overruns++;
-			data->tx_errors++;
-		}
-	}
 	if (data->rx_running && (adc & ADC_FIFOS_RXO_INT) != 0U) {
 		if (!data->rx_overrun_latched) {
 			data->rx_overruns++;
@@ -280,46 +290,41 @@ static uint8_t codec_fs_code(uint32_t rate)
 	}
 }
 
-static void codec_amp_drive(struct suniv_codec_data *data, bool enable)
+/* Start the off interval on a real falling edge, after any external
+ * amplifier shutdown delay. The current tick may already be nearly over.
+ */
+static void codec_headphones_off(struct suniv_codec_data *data)
 {
-	const struct suniv_codec_config *cfg = data->dev->config;
+	uint32_t mixer = codec_read(data->dev, DAC_MIXER_CTRL);
 
-	if (!cfg->has_amp) {
-		return;
+	if (mixer & DAC_MIX_PH_POWER) {
+		uint32_t ticks = k_ms_to_ticks_ceil32(CODEC_HP_MIN_OFF_MS) + 1U;
+
+		codec_reg_write(data->dev, DAC_MIXER_CTRL, mixer & ~DAC_MIX_PH_POWER);
+		data->hp_ready = sys_timepoint_calc(K_TICKS(ticks));
 	}
-	(void)gpio_pin_set_dt(&cfg->amp, enable ? 1 : 0);
-	data->amp_enabled = enable;
 }
 
-static void codec_amp_work_handler(struct k_work *work)
+/* Keep TX serialized, but let RX rearm during a back-to-back restart. */
+static void codec_wait_headphones(struct suniv_codec_data *data)
 {
-	struct k_work_delayable *dwork = k_work_delayable_from_work(work);
-	struct suniv_codec_data *data =
-		CONTAINER_OF(dwork, struct suniv_codec_data, amp_work);
+	k_timeout_t remaining = sys_timepoint_timeout(data->hp_ready);
 
-	codec_amp_drive(data, data->amp_target);
-}
-
-static void codec_amp_schedule(struct suniv_codec_data *data, bool enable)
-{
-	const struct suniv_codec_config *cfg = data->dev->config;
-	uint32_t delay = enable ? cfg->amp_on_ms : cfg->amp_off_ms;
-
-	if (!cfg->has_amp) {
-		return;
+	while (!K_TIMEOUT_EQ(remaining, K_NO_WAIT)) {
+		k_mutex_unlock(&data->lock);
+		k_sleep(remaining);
+		k_mutex_lock(&data->lock, K_FOREVER);
+		remaining = sys_timepoint_timeout(data->hp_ready);
 	}
-
-	data->amp_target = enable;
-	(void)k_work_cancel_delayable(&data->amp_work);
-	(void)k_work_schedule(&data->amp_work, K_MSEC(delay));
 }
 
 static void codec_dac_enable(struct suniv_codec_data *data, bool enable)
 {
 	const struct device *dev = data->dev;
 
-	codec_update(dev, DAC_MIXER_CTRL, DAC_MIX_PH_POWER,
-		     enable ? DAC_MIX_PH_POWER : 0U);
+	if (!enable && !data->started_output) {
+		codec_headphones_off(data);
+	}
 	codec_update(dev, AC_DAC_FIFOC, DAC_DRQ_EN,
 		     enable ? DAC_DRQ_EN : 0U);
 	codec_update(dev, AC_DAC_DPC, DAC_EN, enable ? DAC_EN : 0U);
@@ -400,6 +405,7 @@ static void codec_dma_callback(const struct device *dma_dev, void *user_data,
 	ARG_UNUSED(dma_dev);
 	ARG_UNUSED(channel);
 	if (ctx->tx) {
+		data->tx_irq_fifos = codec_read(ctx->dev, AC_DAC_FIFOS);
 		data->tx_status = status;
 		data->tx_event_epoch = ctx->epoch;
 		(void)k_work_submit(&data->tx_work);
@@ -470,7 +476,7 @@ static int codec_dma_config_rx(struct suniv_codec_data *data, uint8_t slot)
 	return dma_config(cfg->dma_rx, cfg->dma_rx_channel, &dma_cfg);
 }
 
-static int codec_tx_start_next_locked(struct suniv_codec_data *data)
+static int codec_tx_start_next_locked(struct suniv_codec_data *data, bool power_headphones)
 {
 	const struct suniv_codec_config *cfg = data->dev->config;
 	uint8_t slot;
@@ -490,7 +496,7 @@ static int codec_tx_start_next_locked(struct suniv_codec_data *data)
 	}
 	if (slot >= 2U) {
 		data->tx_running = false;
-		data->tx_underruns++;
+		data->tx_tail = true;
 		codec_update(data->dev, AC_DAC_FIFOC, DAC_DRQ_EN, 0U);
 		return 0;
 	}
@@ -509,7 +515,14 @@ static int codec_tx_start_next_locked(struct suniv_codec_data *data)
 		return ret;
 	}
 	data->tx_active = slot;
+	if (power_headphones) {
+		codec_update(data->dev, DAC_MIXER_CTRL, DAC_MIX_PH_POWER, DAC_MIX_PH_POWER);
+	}
 	codec_dac_enable(data, true);
+	if (data->tx_tail) {
+		codec_collect_tx_errors(data->dev, codec_read(data->dev, AC_DAC_FIFOS));
+		data->tx_tail = false;
+	}
 	return 0;
 }
 
@@ -526,15 +539,18 @@ static void codec_tx_work_handler(struct k_work *work)
 		k_mutex_unlock(&data->lock);
 		return;
 	}
-	codec_collect_fifo_errors(data->dev);
-	data->tx_active = 2U;
-	data->tx_blocks++;
 	bool failed = data->tx_status != DMA_STATUS_COMPLETE;
+	uint32_t status = failed || data->tx_ready ? codec_read(data->dev, AC_DAC_FIFOS) :
+						  data->tx_irq_fifos;
 
+	codec_collect_tx_errors(data->dev, status);
+	data->tx_active = 2U;
 	if (failed) {
 		data->tx_errors++;
 	} else {
-		failed = codec_tx_start_next_locked(data) != 0;
+		data->tx_blocks++;
+		/* A queued block must not undo a concurrent stop_output(). */
+		failed = codec_tx_start_next_locked(data, false) != 0;
 	}
 	if (failed) {
 		data->tx_running = false;
@@ -600,7 +616,7 @@ static void codec_rx_work_handler(struct k_work *work)
 	if (call_done) {
 		sys_cache_data_invd_range(buf, len);
 	}
-	codec_collect_fifo_errors(data->dev);
+	codec_collect_rx_errors(data->dev);
 	audio_codec_rx_done_callback_t done = data->rx_done;
 	void *user = data->rx_done_user_data;
 
@@ -610,48 +626,20 @@ static void codec_rx_work_handler(struct k_work *work)
 	}
 }
 
-static int codec_configure_tx(struct suniv_codec_data *data,
-			      const struct pcm_config *pcm)
+static void codec_configure_tx(const struct device *dev, uint8_t fs, bool mono)
 {
-	const struct device *dev = data->dev;
-	uint8_t fs;
-
-	if (pcm->pcm_width != AUDIO_PCM_WIDTH_16_BITS ||
-	    (pcm->channels != 1U && pcm->channels != 2U)) {
-		return -ENOTSUP;
-	}
-	fs = codec_fs_code(pcm->samplerate);
-	if (fs == 0xffU) {
-		return -EINVAL;
-	}
-
 	codec_clear_tx_status(dev);
 	codec_reg_write(dev, AC_DAC_FIFOC, DAC_FIFO_FLUSH);
 	codec_reg_write(dev, AC_DAC_FIFOC,
 		    ((uint32_t)fs << DAC_FS_SHIFT) |
 		    (DAC_FIFO_MODE_REPEAT << DAC_FIFO_MODE_SHIFT) |
 		    DAC_TX_TRIG_LEVEL |
-		    (pcm->channels == 1U ? DAC_MONO_EN : 0U));
+		    (mono ? DAC_MONO_EN : 0U));
 	codec_reg_write(dev, AC_DAC_CNT, 0U);
-	data->tx_configured = true;
-	return 0;
 }
 
-static int codec_configure_rx(struct suniv_codec_data *data,
-			      const struct pcm_config *pcm)
+static void codec_configure_rx(const struct device *dev, uint8_t fs, bool mono)
 {
-	const struct device *dev = data->dev;
-	uint8_t fs;
-
-	if (pcm->pcm_width != AUDIO_PCM_WIDTH_16_BITS ||
-	    (pcm->channels != 1U && pcm->channels != 2U)) {
-		return -ENOTSUP;
-	}
-	fs = codec_fs_code(pcm->samplerate);
-	if (fs == 0xffU) {
-		return -EINVAL;
-	}
-
 	codec_clear_rx_status(dev);
 	codec_reg_write(dev, AC_ADC_FIFOC, ADC_FIFO_FLUSH);
 	/* RX_FIFO_MODE=1 places the 16-bit sample in RXDATA[15:0] with sign
@@ -664,10 +652,28 @@ static int codec_configure_rx(struct suniv_codec_data *data,
 		    ADC_RX_FIFO_MODE |
 		    ADC_FIFO_DELAY_EN |
 		    ADC_RX_TRIG_LEVEL |
-		    (pcm->channels == 1U ? ADC_MONO_EN : 0U));
+		    (mono ? ADC_MONO_EN : 0U));
 	codec_reg_write(dev, AC_ADC_CNT, 0U);
-	data->rx_configured = true;
-	return 0;
+}
+
+/* TX control takes tx_lock before the shared state lock. DMA completion
+ * and RX-only operations need only the latter, even while the amplifier
+ * settles or the last samples leave the DAC.
+ */
+static void codec_lock_stream(struct suniv_codec_data *data, audio_dai_dir_t dir)
+{
+	if (dir & AUDIO_DAI_DIR_TX) {
+		k_mutex_lock(&data->tx_lock, K_FOREVER);
+	}
+	k_mutex_lock(&data->lock, K_FOREVER);
+}
+
+static void codec_unlock_stream(struct suniv_codec_data *data, audio_dai_dir_t dir)
+{
+	k_mutex_unlock(&data->lock);
+	if (dir & AUDIO_DAI_DIR_TX) {
+		k_mutex_unlock(&data->tx_lock);
+	}
 }
 
 static int codec_configure(const struct device *dev, struct audio_codec_cfg *cfg)
@@ -680,8 +686,8 @@ static int codec_configure(const struct device *dev, struct audio_codec_cfg *cfg
 	if (cfg == NULL) {
 		return -EINVAL;
 	}
-	if (cfg->dai_type != AUDIO_DAI_TYPE_INVALID &&
-	    cfg->dai_type != AUDIO_DAI_TYPE_I2S) {
+	if (cfg->dai_type != AUDIO_DAI_TYPE_PCM && cfg->dai_type != AUDIO_DAI_TYPE_I2S &&
+	    cfg->dai_type != AUDIO_DAI_TYPE_INVALID) {
 		return -ENOTSUP;
 	}
 	if (cfg->dai_route != AUDIO_ROUTE_PLAYBACK &&
@@ -700,59 +706,91 @@ static int codec_configure(const struct device *dev, struct audio_codec_cfg *cfg
 		pcm = cfg->dai_cfg.pcm;
 	}
 	block_size = pcm.block_size ? pcm.block_size : CONFIG_CODEC_SUNIV_BLOCK_SIZE;
-	block_size &= ~3U;
-	if (block_size < CODEC_BLOCK_MIN || block_size > CODEC_BLOCK_MAX) {
-		return -EINVAL;
-	}
-
-	k_mutex_lock(&data->lock, K_FOREVER);
-	if (data->tx_running || data->rx_running) {
+	codec_lock_stream(data, AUDIO_DAI_DIR_TXRX);
+	if (data->tx_running || data->rx_running || data->tx_tail ||
+	    data->tx_stop_pending || data->rx_stop_pending) {
 		ret = -EBUSY;
 		goto out;
 	}
-	data->block_size = block_size;
 	data->tx_configured = false;
 	data->rx_configured = false;
-	if (cfg->dai_route == AUDIO_ROUTE_PLAYBACK ||
-	    cfg->dai_route == AUDIO_ROUTE_PLAYBACK_CAPTURE) {
-		ret = codec_configure_tx(data, &pcm);
-		if (ret != 0) {
-			goto out;
-		}
+	uint8_t fs = codec_fs_code(pcm.samplerate);
+
+	if (pcm.pcm_width != AUDIO_PCM_WIDTH_16_BITS ||
+	    (pcm.channels != 1U && pcm.channels != 2U)) {
+		ret = -ENOTSUP;
+		goto out;
 	}
-	if (cfg->dai_route == AUDIO_ROUTE_CAPTURE ||
-	    cfg->dai_route == AUDIO_ROUTE_PLAYBACK_CAPTURE) {
-		ret = codec_configure_rx(data, &pcm);
-		if (ret != 0) {
-			goto out;
-		}
+	if (fs == 0xffU || block_size % 4U || block_size < CODEC_BLOCK_MIN ||
+	    block_size > CODEC_BLOCK_MAX) {
+		ret = -EINVAL;
+		goto out;
 	}
 	ret = codec_pll_set(dev, pcm.samplerate);
+	if (ret != 0) {
+		goto out;
+	}
+	data->block_size = block_size;
+	if (cfg->dai_route != AUDIO_ROUTE_CAPTURE) {
+		codec_configure_tx(dev, fs, pcm.channels == 1U);
+		data->tx_configured = true;
+	}
+	if (cfg->dai_route != AUDIO_ROUTE_PLAYBACK) {
+		codec_configure_rx(dev, fs, pcm.channels == 1U);
+		data->rx_configured = true;
+	}
 out:
-	k_mutex_unlock(&data->lock);
+	codec_unlock_stream(data, AUDIO_DAI_DIR_TXRX);
 	return ret;
 }
 
+/* Only the TX owner changes started_output. Keep the mixer powered while
+ * the GPIO settles, including when a DMA completion advances the queue.
+ */
 static void codec_start_output(const struct device *dev)
 {
+	const struct suniv_codec_config *cfg = dev->config;
 	struct suniv_codec_data *data = dev->data;
 
-	k_mutex_lock(&data->lock, K_FOREVER);
-	codec_update(dev, DAC_MIXER_CTRL, DAC_MIX_PH_POWER, DAC_MIX_PH_POWER);
-	data->started_output = true;
-	codec_amp_schedule(data, true);
-	k_mutex_unlock(&data->lock);
+	codec_lock_stream(data, AUDIO_DAI_DIR_TX);
+	if (!data->started_output) {
+		codec_wait_headphones(data);
+		codec_update(dev, DAC_MIXER_CTRL, DAC_MIX_PH_POWER, DAC_MIX_PH_POWER);
+		data->started_output = true;
+		if (cfg->has_amp) {
+			int ret;
+
+			k_mutex_unlock(&data->lock);
+			ret = gpio_pin_set_dt(&cfg->amp, 1);
+			if (!ret && cfg->amp_on_ms) {
+				k_msleep(cfg->amp_on_ms);
+			}
+			k_mutex_lock(&data->lock, K_FOREVER);
+			data->amp_error = ret;
+		}
+	}
+	codec_unlock_stream(data, AUDIO_DAI_DIR_TX);
 }
 
 static void codec_stop_output(const struct device *dev)
 {
+	const struct suniv_codec_config *cfg = dev->config;
 	struct suniv_codec_data *data = dev->data;
 
-	k_mutex_lock(&data->lock, K_FOREVER);
-	codec_update(dev, DAC_MIXER_CTRL, DAC_MIX_PH_POWER, 0U);
-	codec_amp_schedule(data, false);
+	codec_lock_stream(data, AUDIO_DAI_DIR_TX);
+	if (cfg->has_amp && data->started_output) {
+		k_mutex_unlock(&data->lock);
+		if (gpio_pin_set_dt(&cfg->amp, 0) != 0) {
+			LOG_ERR("Failed to disable amplifier");
+		}
+		if (cfg->amp_off_ms) {
+			k_msleep(cfg->amp_off_ms);
+		}
+		k_mutex_lock(&data->lock, K_FOREVER);
+	}
+	codec_headphones_off(data);
 	data->started_output = false;
-	k_mutex_unlock(&data->lock);
+	codec_unlock_stream(data, AUDIO_DAI_DIR_TX);
 }
 
 static int codec_start(const struct device *dev, audio_dai_dir_t dir)
@@ -772,7 +810,19 @@ static int codec_start(const struct device *dev, audio_dai_dir_t dir)
 		return -EINVAL;
 	}
 
-	k_mutex_lock(&data->lock, K_FOREVER);
+	codec_lock_stream(data, dir);
+	if ((dir & AUDIO_DAI_DIR_TX) && data->tx_configured && !data->started_output) {
+		codec_wait_headphones(data);
+	}
+
+	if (data->tx_stop_pending || data->rx_stop_pending) {
+		ret = -EBUSY;
+		goto out;
+	}
+	if ((dir & AUDIO_DAI_DIR_TX) && data->amp_error) {
+		ret = data->amp_error;
+		goto out;
+	}
 
 	/* Snapshot under the lock: an asynchronous DMA completion may have
 	 * changed the running/active state between validation and this point. */
@@ -819,7 +869,7 @@ static int codec_start(const struct device *dev, audio_dai_dir_t dir)
 			/* Undo only what this call changed.  Stop any partially
 			 * programmed RX DMA and leave a previously running RX
 			 * direction untouched. */
-			(void)dma_stop(cfg->dma_rx, cfg->dma_rx_channel);
+			data->rx_stop_pending = dma_stop(cfg->dma_rx, cfg->dma_rx_channel) != 0;
 			if (!old_rx_running) {
 				codec_update(dev, AC_ADC_FIFOC, ADC_DRQ_EN | ADC_EN, 0U);
 				codec_update(dev, AC_ADC_FIFOC, ADC_FIFO_FLUSH,
@@ -850,35 +900,80 @@ static int codec_start(const struct device *dev, audio_dai_dir_t dir)
 	}
 
 out:
-	k_mutex_unlock(&data->lock);
+	codec_unlock_stream(data, dir);
 	return ret;
+}
+
+/* TX_EMPTY means at least one free word. Only TXE_CNT == 128 proves
+ * that all samples left the FIFO. Even at 7350 Hz mono this takes <18 ms.
+ */
+static int codec_drain_tx(const struct device *dev)
+{
+	int64_t deadline = k_uptime_get() + 40;
+
+	while (FIELD_GET(DAC_FIFOS_FREE_MASK, codec_read(dev, AC_DAC_FIFOS)) !=
+	       DAC_FIFO_WORDS) {
+		if (k_uptime_get() >= deadline) {
+			return -ETIMEDOUT;
+		}
+		k_usleep(100);
+	}
+	return 0;
 }
 
 static int codec_stop(const struct device *dev, audio_dai_dir_t dir)
 {
 	struct suniv_codec_data *data = dev->data;
 	const struct suniv_codec_config *cfg = dev->config;
+	int ret = 0;
 
-	k_mutex_lock(&data->lock, K_FOREVER);
-	codec_collect_fifo_errors(dev);
-	if ((dir & AUDIO_DAI_DIR_TX) != 0U) {
+	if (dir == 0U || (dir & ~AUDIO_DAI_DIR_TXRX) != 0U) {
+		return -EINVAL;
+	}
+	codec_lock_stream(data, dir);
+	if (dir & AUDIO_DAI_DIR_TX) {
 		data->tx_epoch++;
 		codec_update(dev, AC_DAC_FIFOC, DAC_DRQ_EN, 0U);
-		if (data->tx_active < 2U) {
-			(void)dma_stop(cfg->dma_tx, cfg->dma_tx_channel);
+		if (data->tx_active < 2U || data->tx_stop_pending) {
+			ret = dma_stop(cfg->dma_tx, cfg->dma_tx_channel);
+			data->tx_stop_pending = ret != 0;
+		} else if (data->tx_tail) {
+			/* No TX DMA is active. tx_lock prevents a new write or
+			 * reconfiguration while RX continues to rearm.
+			 */
+			k_mutex_unlock(&data->lock);
+			ret = codec_drain_tx(dev);
+			k_mutex_lock(&data->lock, K_FOREVER);
 		}
+		if (ret) {
+			data->tx_errors++;
+		}
+		uint32_t status = codec_read(dev, AC_DAC_FIFOS);
+
+		/* At stop the terminal TXU is expected. TXO is always a fault. */
+		codec_collect_tx_errors(dev, data->tx_tail ? status & ~DAC_FIFOS_TXU_INT : status);
+		data->tx_tail = false;
 		data->tx_active = 2U;
 		data->tx_running = false;
 		data->tx_ready = 0U;
-		codec_update(dev, AC_DAC_FIFOC, DAC_FIFO_FLUSH, DAC_FIFO_FLUSH);
 		codec_dac_enable(data, false);
+		codec_update(dev, AC_DAC_FIFOC, DAC_FIFO_FLUSH, DAC_FIFO_FLUSH);
 		codec_clear_tx_status(dev);
 	}
-	if ((dir & AUDIO_DAI_DIR_RX) != 0U) {
+	if (dir & AUDIO_DAI_DIR_RX) {
+		codec_collect_rx_errors(dev);
 		data->rx_epoch++;
 		codec_update(dev, AC_ADC_FIFOC, ADC_DRQ_EN | ADC_EN, 0U);
-		if (data->rx_active < 2U) {
-			(void)dma_stop(cfg->dma_rx, cfg->dma_rx_channel);
+		if (data->rx_active < 2U || data->rx_stop_pending) {
+			int err = dma_stop(cfg->dma_rx, cfg->dma_rx_channel);
+
+			data->rx_stop_pending = err != 0;
+			if (err) {
+				data->rx_errors++;
+				if (!ret) {
+					ret = err;
+				}
+			}
 		}
 		data->rx_active = 2U;
 		data->rx_running = false;
@@ -886,8 +981,8 @@ static int codec_stop(const struct device *dev, audio_dai_dir_t dir)
 		codec_adc_enable(data, false);
 		codec_clear_rx_status(dev);
 	}
-	k_mutex_unlock(&data->lock);
-	return 0;
+	codec_unlock_stream(data, dir);
+	return ret;
 }
 
 static int codec_stream_write(const struct device *dev, uint8_t *buf, size_t size)
@@ -896,14 +991,25 @@ static int codec_stream_write(const struct device *dev, uint8_t *buf, size_t siz
 	uint8_t slot;
 	int ret;
 
-	if (buf == NULL || !data->tx_configured) {
-		return -EINVAL;
+	/* A direct write can start playback without either start call.
+	 * Reject it before taking ownership if power is still settling.
+	 */
+	if (k_mutex_lock(&data->tx_lock, K_NO_WAIT) != 0) {
+		return -EAGAIN;
 	}
-	if (size != data->block_size) {
-		return -EINVAL;
-	}
-
 	k_mutex_lock(&data->lock, K_FOREVER);
+	if (!buf || !data->tx_configured || size != data->block_size) {
+		ret = -EINVAL;
+		goto out;
+	}
+	if (data->tx_stop_pending || data->amp_error) {
+		ret = data->tx_stop_pending ? -EBUSY : data->amp_error;
+		goto out;
+	}
+	if (!data->started_output && !sys_timepoint_expired(data->hp_ready)) {
+		ret = -EAGAIN;
+		goto out;
+	}
 	for (slot = 0U; slot < 2U; slot++) {
 		if (slot != data->tx_active &&
 		    (data->tx_ready & (1U << slot)) == 0U) {
@@ -930,20 +1036,18 @@ static int codec_stream_write(const struct device *dev, uint8_t *buf, size_t siz
 		data->tx_running = true;
 		data->tx_active = 2U;
 	}
-	ret = codec_tx_start_next_locked(data);
+	ret = codec_tx_start_next_locked(data, !data->started_output);
 out:
-	k_mutex_unlock(&data->lock);
+	codec_unlock_stream(data, AUDIO_DAI_DIR_TX);
 	return ret;
 }
 
-static int codec_set_property(const struct device *dev, audio_property_t property,
-			      audio_channel_t channel, audio_property_value_t val)
+static int codec_set_property_locked(const struct device *dev, audio_property_t property,
+				     audio_channel_t channel, audio_property_value_t val)
 {
-	const struct suniv_codec_config *cfg = dev->config;
 	struct suniv_codec_data *data = dev->data;
 	uint32_t vol;
 
-	ARG_UNUSED(cfg);
 	if (channel != AUDIO_CHANNEL_ALL && channel != AUDIO_CHANNEL_FRONT_LEFT &&
 	    channel != AUDIO_CHANNEL_FRONT_RIGHT &&
 	    channel != AUDIO_CHANNEL_HEADPHONE_LEFT &&
@@ -978,22 +1082,41 @@ static int codec_set_property(const struct device *dev, audio_property_t propert
 	}
 }
 
+static int codec_set_property(const struct device *dev, audio_property_t property,
+			      audio_channel_t channel, audio_property_value_t val)
+{
+	struct suniv_codec_data *data = dev->data;
+	int ret;
+
+	k_mutex_lock(&data->lock, K_FOREVER);
+	ret = codec_set_property_locked(dev, property, channel, val);
+	k_mutex_unlock(&data->lock);
+	return ret;
+}
+
 static int codec_apply_properties(const struct device *dev)
 {
 	struct suniv_codec_data *data = dev->data;
-	uint32_t vol = ((uint32_t)data->volume * 63U) / 100U;
+	uint32_t vol;
 
+	k_mutex_lock(&data->lock, K_FOREVER);
+	vol = ((uint32_t)data->volume * 63U) / 100U;
 	codec_update(dev, DAC_MIXER_CTRL, DAC_MIX_HP_VOL_MASK, vol);
 	codec_update(dev, DAC_MIXER_CTRL,
 		     DAC_MIX_PH_L_MUTE | DAC_MIX_PH_R_MUTE,
 		     data->muted ? 0U : (DAC_MIX_PH_L_MUTE | DAC_MIX_PH_R_MUTE));
+	k_mutex_unlock(&data->lock);
 	return 0;
 }
 
 static int codec_clear_errors(const struct device *dev)
 {
+	struct suniv_codec_data *data = dev->data;
+
+	k_mutex_lock(&data->lock, K_FOREVER);
 	codec_clear_tx_status(dev);
 	codec_clear_rx_status(dev);
+	k_mutex_unlock(&data->lock);
 	return 0;
 }
 
@@ -1067,10 +1190,11 @@ static int codec_init(const struct device *dev)
 	int ret;
 
 	data->dev = dev;
+	data->hp_ready = sys_timepoint_calc(K_NO_WAIT);
+	k_mutex_init(&data->tx_lock);
 	k_mutex_init(&data->lock);
 	k_work_init(&data->tx_work, codec_tx_work_handler);
 	k_work_init(&data->rx_work, codec_rx_work_handler);
-	k_work_init_delayable(&data->amp_work, codec_amp_work_handler);
 	data->tx_ctx.dev = dev;
 	data->tx_ctx.codec = data;
 	data->tx_ctx.tx = true;
@@ -1103,7 +1227,6 @@ static int codec_init(const struct device *dev)
 			LOG_ERR("amplifier GPIO configure failed: %d", ret);
 			return ret;
 		}
-		codec_amp_drive(data, false);
 	}
 
 	codec_apply_analog_defaults(dev);

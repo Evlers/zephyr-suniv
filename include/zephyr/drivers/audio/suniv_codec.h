@@ -18,8 +18,10 @@
 #define SUNIV_CODEC_ERROR_TX_DMA BIT(16)
 
 struct suniv_codec_stats {
+	/** Successfully completed DMA blocks, excluding transfer failures. */
 	uint32_t tx_blocks;
 	uint32_t rx_blocks;
+	/** Hardware underruns during transfer or on resume after a gap, excluding final drain. */
 	uint32_t tx_underruns;
 	uint32_t tx_overruns;
 	uint32_t rx_overruns;
