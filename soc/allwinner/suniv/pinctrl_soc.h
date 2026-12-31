@@ -47,10 +47,23 @@ typedef struct pinctrl_soc_pin_t {
 				    ALLWINNER_PIO_DRIVE_KEEP)			\
 	},
 
+/*
+ * A pinctrl state (pinctrl-0, ...) is a phandle-array of pin group nodes;
+ * every group lists its pins in child nodes with a pinmux property.
+ */
+#define Z_PINCTRL_STATE_GROUP_PINS(node_id, prop, idx)				\
+	DT_FOREACH_CHILD_VARGS(DT_PHANDLE_BY_IDX(node_id, prop, idx),		\
+			       DT_FOREACH_PROP_ELEM, pinmux,			\
+			       Z_PINCTRL_STATE_PIN_INIT)
+
+/*
+ * Invoke the per-node group iterator directly: calling DT_FOREACH_PROP_ELEM
+ * here would be suppressed inside its own expansion, because this macro is
+ * itself expanded from the state loop in pinctrl.h.
+ */
 #define Z_PINCTRL_STATE_PINS_INIT(node_id, prop)				\
-	{ DT_FOREACH_CHILD_VARGS(DT_PHANDLE(node_id, prop),			\
-				 DT_FOREACH_PROP_ELEM, pinmux,			\
-				 Z_PINCTRL_STATE_PIN_INIT) }
+	{ DT_CAT4(node_id, _P_, prop, _FOREACH_PROP_ELEM)(			\
+		  Z_PINCTRL_STATE_GROUP_PINS) }
 
 #ifdef __cplusplus
 }
