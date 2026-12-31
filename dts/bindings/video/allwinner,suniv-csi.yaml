@@ -1,0 +1,75 @@
+# Copyright (c) 2026 Evlers
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Allwinner suniv (F1C100s / F1C200s) CSI parallel camera interface.
+
+  The CSI receives an 8-bit DVP stream from a camera sensor and writes the
+  frame directly to DRAM through its output FIFO.  The block lives at
+  0x01CB0000; its register layout is the old sun4i/A10 CSI layout, not the
+  sun6i layout.
+
+  The receive side is described by a port/endpoint pair using the common
+  video-interface properties.  The driver reads the endpoint's bus-width,
+  hsync-active, vsync-active and pclk-sample, and forwards format negotiation
+  to the remote sensor device.
+
+compatible: "allwinner,suniv-csi"
+
+include: [base.yaml, pinctrl-device.yaml]
+
+properties:
+  reg:
+    type: array
+    required: true
+
+  interrupts:
+    type: array
+    required: true
+
+  clocks:
+    type: phandle-array
+    required: true
+    description: |
+      Bus gate, DRAM gate and module clock ("bus", "dram", "mod").  Boards
+      that feed the sensor master clock from the SoC CLK_OUT pin add an
+      "xclk" clock entry; the driver sets its rate to xclk-frequency and
+      enables it before the sensor probes.
+
+  clock-names:
+    type: string-array
+    required: true
+
+  xclk-frequency:
+    type: int
+    default: 24000000
+    description: |
+      Frequency in Hz programmed on the "xclk" clock when the node provides
+      one (24 MHz on MangoPi R3, matching the OV5640 module input).
+
+  resets:
+    type: phandle-array
+    required: true
+
+  reset-names:
+    type: string-array
+    required: true
+
+child-binding:
+  description: CSI video port.
+  child-binding:
+    description: CSI endpoint, see video-interfaces.yaml.
+    include: video-interfaces.yaml
+
+examples:
+  - |
+    csi: csi@1cb0000 {
+      compatible = "allwinner,suniv-csi";
+      reg = <0x01cb0000 0x1000>;
+      interrupts = <32 0>;
+      clocks = <&cctl CLK_BUS_CSI>, <&cctl CLK_DRAM_CSI>, <&cctl CLK_CSI>;
+      clock-names = "bus", "dram", "mod";
+      resets = <&rctl RST_BUS_CSI>;
+      reset-names = "csi";
+      status = "disabled";
+    };

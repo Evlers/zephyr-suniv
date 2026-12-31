@@ -205,6 +205,7 @@ config SUNIV_BULK_CACHE
 	  maintenance.
 
 rsource "video/ve/Kconfig"
+rsource "video/csi/Kconfig"
 
 config DISPLAY_SUNIV
 	bool "Allwinner suniv DE1.0 + TCON RGB display"

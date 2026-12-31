@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: Apache-2.0
+
+menuconfig VIDEO_SUNIV_CSI
+	bool "Allwinner suniv CSI parallel camera interface"
+	default y
+	depends on VIDEO
+	depends on DT_HAS_ALLWINNER_SUNIV_CSI_ENABLED
+	select PINCTRL
+	select CLOCK_CONTROL
+	select RESET
+	select CACHE_MANAGEMENT
+	help
+	  Parallel DVP capture through the suniv CSI block at 0x01cb0000.
+	  The controller writes the sensor's 8-bit byte stream directly to
+	  DRAM (RAW pass-through) so packed YUYV and RGB565 frames are
+	  preserved without a colour-space conversion stage.  Format
+	  negotiation is forwarded to the remote sensor device described by
+	  the endpoint.  When the node references an "xclk" clock, the driver
+	  also programs the CLK_OUT sensor master clock.
+
+if VIDEO_SUNIV_CSI
+
+config VIDEO_SUNIV_CSI_INIT_PRIORITY
+	int "Allwinner suniv CSI init priority"
+	default 50
+	help
+	  Runs before the video sensor drivers (CONFIG_VIDEO_INIT_PRIORITY)
+	  so the DVP pin mux, including the sensor CLK_OUT pin, and the
+	  sensor master clock are in place before the sensor probes over I2C.
+	  The sensor driver must itself initialize after its I2C bus; with the
+	  suniv TWI driver that means CONFIG_VIDEO_INIT_PRIORITY must be
+	  greater than CONFIG_I2C_SUNIV_INIT_PRIORITY (default 80).
+
+config VIDEO_SUNIV_CSI_TIMEOUT_MS
+	int "CSI frame completion timeout"
+	default 1000
+	range 10 10000
+	help
+	  Time to wait for the frame-done interrupt after capture starts.
+	  On expiry the driver logs an error, stops the CSI and returns the
+	  active buffer with bytesused = 0.
+
+endif # VIDEO_SUNIV_CSI

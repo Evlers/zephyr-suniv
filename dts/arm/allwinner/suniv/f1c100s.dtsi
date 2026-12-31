@@ -355,6 +355,26 @@
 		};
 
 		/*
+		 * Parallel camera interface at 0x01cb0000, INTC source 32.
+		 * The register block is the sun4i/A10 CSI layout (three output
+		 * FIFOs), not the sun6i block.  Board pinctrl, the optional
+		 * sensor clock output and the sensor endpoint are added by the
+		 * board/sample devicetree.
+		 */
+		csi: csi@1cb0000 {
+			compatible = "allwinner,suniv-csi";
+			reg = <0x01cb0000 0x1000>;
+			interrupts = <32 0>;
+			interrupt-parent = <&intc>;
+			clocks = <&cctl CLK_BUS_CSI>, <&cctl CLK_DRAM_CSI>,
+				 <&cctl CLK_CSI>;
+			clock-names = "bus", "dram", "mod";
+			resets = <&rctl RST_BUS_CSI>;
+			reset-names = "csi";
+			status = "disabled";
+		};
+
+		/*
 		 * F1C100s/F1C200s DE1.0: DEBE 0x01e60000, DEFE 0x01e00000 and
 		 * TCON0 at 0x01c0c000.  The display node owns the TCON interrupt
 		 * (IRQ 29) used for tear-free buffer swaps.
