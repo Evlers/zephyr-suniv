@@ -5,7 +5,7 @@
 CC ?= cc
 PYTHON ?= python3
 BUILD := $(abspath ../../../build/host-ve)
-SRC := ../../drivers/video
+SRC := ../../drivers/video/ve
 CFLAGS ?= -O2 -g
 CFLAGS += -std=c11 -Wall -Wextra -Werror
 CPPFLAGS += -I$(BUILD) -I../../include -I$(SRC)
