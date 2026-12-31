@@ -1,6 +1,27 @@
-# Video engine (VE) driver
+# Video drivers
 
-## Interface layers and call paths
+[简体中文](README.zh-CN.md) | English
+
+[CSI](../../drivers/video/csi/) captures frames from a parallel camera.
+[VE](../../drivers/video/ve/) decodes compressed video. Each driver can be enabled independently.
+
+## CSI
+
+Enable `CONFIG_VIDEO` and the [CSI controller](../../dts/bindings/video/allwinner,suniv-csi.yaml).
+Connect the sensor endpoints in devicetree with matching 8-bit DVP timing.
+If the SoC supplies the sensor clock, configure `xclk` and `xclk-frequency`
+and initialize CSI before the sensor probes.
+
+- Use `video_set_format()` to negotiate RGB565 or YUYV with the sensor.
+  CSI preserves the packed byte order. YUYV requires an even width.
+- Use `VIDEO_BUF_TYPE_OUTPUT`. Align each buffer and round up `fmt.size`
+  to `buf_align` from `video_get_caps()`. After enqueueing a buffer,
+  each `video_stream_start()` captures one frame.
+- Reuse buffers only after `video_dequeue()` returns them. Cancellation,
+  overflow and timeout return empty frames. Stop and dequeue all buffers
+  before changing format. Set the timeout with `CONFIG_VIDEO_SUNIV_CSI_TIMEOUT_MS`.
+
+## VE decoding interfaces
 
 ![Video driver layers](video-layers.svg)
 

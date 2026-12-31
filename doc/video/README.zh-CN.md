@@ -1,6 +1,24 @@
-# 视频引擎（VE）驱动
+# 视频驱动
 
-## 接口分层与两种调用路径
+简体中文 | [English](README.md)
+
+[CSI](../../drivers/video/csi/) 从并行摄像头采集图像，[VE](../../drivers/video/ve/)
+解码压缩码流。两者可独立启用。
+
+## CSI
+
+启用 `CONFIG_VIDEO`，在设备树中启用 [CSI 控制器](../../dts/bindings/video/allwinner,suniv-csi.yaml)
+并连接传感器端点。两端须使用相同的 8 位 DVP 时序。若由 SoC 提供传感器时钟，
+配置 `xclk` 和 `xclk-frequency`，确保 CSI 在传感器探测前完成初始化。
+
+- 通过 `video_set_format()` 协商传感器支持的 RGB565 或 YUYV 模式。CSI 原样接收
+  紧凑排列的像素字节，YUYV 宽度必须为偶数。
+- 使用 `VIDEO_BUF_TYPE_OUTPUT`。按 `video_get_caps()` 返回的 `buf_align` 对齐
+  地址并向上取整 `fmt.size`。入队后每次 `video_stream_start()` 采集一帧。
+- `video_dequeue()` 返回缓冲后才能复用。取消、溢出或超时会返回空帧。
+  切换格式前先停止采集，再取回所有缓冲。超时由 `CONFIG_VIDEO_SUNIV_CSI_TIMEOUT_MS` 控制。
+
+## VE 解码接口
 
 ![视频驱动分层](video-layers.svg)
 

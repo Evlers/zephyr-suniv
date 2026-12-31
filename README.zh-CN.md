@@ -17,7 +17,7 @@ Allwinner **suniv** 系列（F1C100s / F1C200s，ARM926EJ-S，ARMv5TEJ）的
 zephyr-suniv/
 ├── zephyr/module.yml          # Zephyr module 根目录（board/soc/dts）
 ├── boards/allwinner/          # 板级定义
-├── doc/video/                 # VE 驱动说明与分层图
+├── doc/video/                 # CSI 采集与 VE 解码指南
 ├── soc/allwinner/suniv/       # SoC 公共代码和 Kconfig
 │   ├── soc.yml                # SoC 元数据
 │   ├── Kconfig.soc            # SoC 功能配置
@@ -71,6 +71,7 @@ zephyr-suniv/
 | PWM | verified | |
 | LRADC | verified | 6-bit ADC |
 | RGB 显示 | verified | DEBE/TCON0，DEFE 缩放/CSC 与写回 |
+| [CSI 摄像头采集](doc/video/README.zh-CN.md#csi) | verified | 8 位 DVP，RGB565 和 YUYV 单帧采集，支持传感器时钟输出 |
 | 音频 codec | verified | 内部 DAC/ADC |
 | 视频引擎 (VE) | verified | 已完成 bring-up：PLL_VE 312 MHz、bus/mod/DRAM 时钟门控、复位、SRAM C1、IRQ 34，`VE_VERSION 0x1663`；baseline JPEG 解码（4:2:0/4:2:2/4:4:4 输出 MB32 tiled NV12/NV16） |
 | VE MJPEG 连续播放 | verified | 帧边界扫描、默认 Huffman 表、损坏/截断帧重同步、双缓冲连续播放示例；内置流与 FAT/SD/USB 文件播放均已上板验证 |
@@ -85,16 +86,14 @@ VE 驱动的详细说明（缓存维护、Zephyr Video M2M 队列用法、缓冲
 解码范围及 VE 0x1663 色度限制）见
 [doc/video/README.zh-CN.md](doc/video/README.zh-CN.md)。
 
-还没有驱动的模块见下表。
-
 ### 尚未适配
 
 这些是 SoC 内已有、但本仓库还没有驱动的模块。
 
 | 模块 | 外设 |
 | --- | --- |
-| 显示扩展 | i8080、TV CVBS、DE 回写 |
-| 视频输入 | CSI、CVBS/TVD |
+| 显示扩展 | i8080、CVBS 输出（TVE）、去隔行 |
+| 模拟视频输入 | CVBS 解码（TVD） |
 | 音频扩展 | I2S/PCM、OWA/S/PDIF |
 | 输入 | CIR 接收 |
 | 其他 | 智能卡（RSBTM） |
